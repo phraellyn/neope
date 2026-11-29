@@ -220,6 +220,24 @@ try {
   ], resultados: { student: { one: '7', two: '8' } }, pesos: { inner: { one: 20, two: 30 } } } }
   const dragVm = renderer.createApp(component, { group: dragGroup, configurationMode: true }).mount({})
   await nextTick()
+  const fusionGroup = { id: 'fusion-group', alumnos: [], evaluaciones: { estructura: [
+    { id: 'first', type: 'group', nivel: 2, nombre: 'Primera', children: [{ id: 'first-item', type: 'item', nombre: 'Uno' }] },
+    { id: 'second', type: 'group', nivel: 2, nombre: 'Segunda', children: [{ id: 'second-item', type: 'item', nombre: 'Dos' }] },
+  ], resultados: { student: { 'first-item': '7', 'second-item': '8' } }, pesos: { first: { 'first-item': 50 }, second: { 'second-item': 80 } } } }
+  const fusionVm = renderer.createApp(component, { group: fusionGroup, configurationMode: true }).mount({})
+  await nextTick()
+  const fusion = fusionVm.$.setupState
+  fusion.draggedNode = { id: 'second', type: 'group', nivel: 2 }
+  fusion.performDrop(fusion.findNode('first').node)
+  assert.equal(fusion.fusionDialog, true, 'Dos categorías intermedias independientes abren la creación de una categoría superior')
+  fusion.fusionForm.nombre = 'Primera evaluación'
+  fusion.fusionForm.nombreCorto = 'EV1'
+  fusion.confirmFusion()
+  const createdCategory = fusion.localGroup.evaluaciones.estructura[0]
+  assert.equal(createdCategory.nivel, 1)
+  assert.deepEqual(createdCategory.children.map((item) => item.id), ['first', 'second'])
+  assert.equal(fusion.localGroup.evaluaciones.resultados.student['second-item'], '8', 'Reunir categorías conserva sus calificaciones')
+  assert.equal(fusion.localGroup.evaluaciones.pesos.second['second-item'], 80, 'Reunir categorías conserva sus pesos internos')
   const positionVm = renderer.createApp(component, { group: dragGroup, configurationMode: true }).mount({})
   await nextTick()
   const position = positionVm.$.setupState

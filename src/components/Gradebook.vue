@@ -1296,7 +1296,8 @@ function performDrop(target) {
   if (source.type === 'group' && source.nivel === 2 && target.type === 'group' && target.nivel === 2) {
     const sourceLocation = findNode(source.id)
     const targetLocation = findNode(target.id)
-    if (sourceLocation && targetLocation && sourceLocation.nodes === targetLocation.nodes) moveSiblingBefore(source.id, target.id)
+    if (sourceLocation && targetLocation && !sourceLocation.parent && !targetLocation.parent) requestFusion(1, source.id, target.id)
+    else if (sourceLocation && targetLocation && sourceLocation.nodes === targetLocation.nodes) moveSiblingBefore(source.id, target.id)
     else if (targetLocation?.parent?.nivel === 1) moveLevelTwoIntoLevelOne(source.id, targetLocation.parent.id)
     else requestFusion(1, source.id, target.id)
   }
