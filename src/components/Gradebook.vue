@@ -1220,10 +1220,10 @@ function moveItemBefore(itemId, targetId) {
   markDirty()
 }
 
-function moveRootItemBeforeGroup(itemId, groupId) {
+function moveItemBeforeGroup(itemId, groupId) {
   const source = findNode(itemId)
   const target = findNode(groupId)
-  if (!source || source.parent || source.node.type !== 'item' || target?.node.type !== 'group') return
+  if (!source || source.node.type !== 'item' || target?.node.type !== 'group') return
   const [item] = source.nodes.splice(source.index, 1)
   const refreshedTarget = findNode(groupId)
   refreshedTarget.nodes.splice(refreshedTarget.index, 0, item)
@@ -1280,8 +1280,9 @@ function performDrop(target) {
   if (source.type === 'item' && target.type === 'group' && [1, 2].includes(target.nivel)) {
     const sourceLocation = findNode(source.id)
     const targetLocation = findNode(target.id)
-    if (sourceLocation?.parent?.nivel === 1 && sourceLocation.nodes === targetLocation?.nodes) moveSiblingBefore(source.id, target.id)
-    else if (!sourceLocation?.parent) moveRootItemBeforeGroup(source.id, target.id)
+    if (target.nivel === 1 && !targetLocation?.parent) moveItemBeforeGroup(source.id, target.id)
+    else if (sourceLocation?.parent?.nivel === 1 && sourceLocation.nodes === targetLocation?.nodes) moveSiblingBefore(source.id, target.id)
+    else if (!sourceLocation?.parent) moveItemBeforeGroup(source.id, target.id)
     else moveItemIntoGroup(source.id, target.id)
     return
   }

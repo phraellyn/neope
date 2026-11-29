@@ -238,6 +238,14 @@ try {
   assert.deepEqual(createdCategory.children.map((item) => item.id), ['first', 'second'])
   assert.equal(fusion.localGroup.evaluaciones.resultados.student['second-item'], '8', 'Reunir categorías conserva sus calificaciones')
   assert.equal(fusion.localGroup.evaluaciones.pesos.second['second-item'], 80, 'Reunir categorías conserva sus pesos internos')
+  fusion.draggedNode = { id: 'second-item', type: 'item', nivel: 3 }
+  fusion.performDrop(createdCategory)
+  assert.deepEqual(fusion.localGroup.evaluaciones.estructura.map((node) => node.id), ['second-item', createdCategory.id], 'Un ítem de una subcategoría queda inmediatamente a la izquierda de la categoría principal')
+  assert.equal(fusion.findNode('second').node.children.length, 0, 'La categoría de origen se conserva aunque quede vacía')
+  assert.equal(fusion.localGroup.evaluaciones.resultados.student['second-item'], '8', 'Moverlo no modifica su calificación')
+  fusion.draggedNode = { id: 'first-item', type: 'item', nivel: 3 }
+  fusion.performDrop(createdCategory)
+  assert.deepEqual(fusion.localGroup.evaluaciones.estructura.map((node) => node.id), ['second-item', 'first-item', createdCategory.id], 'Cada ítem se inserta inmediatamente antes de la categoría')
   const positionVm = renderer.createApp(component, { group: dragGroup, configurationMode: true }).mount({})
   await nextTick()
   const position = positionVm.$.setupState
