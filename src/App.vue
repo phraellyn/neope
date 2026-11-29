@@ -6252,6 +6252,7 @@ onBeforeUnmount(() => {
             ref="gradebookRef"
             :key="selectedCareerGroup.id"
             :group="selectedCareerGroup"
+            :calendar="schoolCalendar"
             :existing-student-ids="existingStudentIds"
             :teacher-id="currentTeacherId || ''"
             :configuration-mode="gradebookConfigurationMode"

@@ -3,6 +3,9 @@ const modes = new Set(['decimal', 'nearest', 'truncate', 'up'])
 export function normalizeMeanDisplay(value = {}) {
   const mode = value?.mode === 'conditional' ? 'conditional' : modes.has(value?.mode) ? value.mode : 'decimal'
   const settings = { mode, showBoth: value?.showBoth === true }
+  const minimumText = String(value?.minimum ?? '').trim().replace(',', '.')
+  const minimum = minimumText ? Number(minimumText) : NaN
+  if (Number.isFinite(minimum)) settings.minimum = Math.min(10, Math.max(0, minimum))
   if (mode !== 'conditional') return settings
   const thresholdText = String(value?.threshold ?? '').trim().replace(',', '.')
   const threshold = thresholdText ? Number(thresholdText) : NaN
@@ -25,5 +28,6 @@ export function formatGradebookMean(value, options = {}) {
   const precise = new Intl.NumberFormat('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(number)
   if (mode === 'decimal') return { primary: precise, precise: '' }
   const rounded = mode === 'nearest' ? Math.round(number) : mode === 'truncate' ? Math.trunc(number) : Math.ceil(number)
-  return { primary: String(rounded), precise: showBoth ? precise : '' }
+  const displayed = settings.minimum === undefined ? rounded : Math.max(settings.minimum, rounded)
+  return { primary: new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 }).format(displayed), precise: showBoth ? precise : '' }
 }

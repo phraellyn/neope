@@ -46,6 +46,12 @@ try {
   const nested = { id: 'nested', type: 'group', nivel: 2, nombre: 'Intermedia', children: [] }
   state.localGroup.evaluaciones.estructura.push({ id: 'outer', type: 'group', nivel: 1, nombre: 'Final', children: [nested] })
   assert.equal(state.meanCell(state.localGroup.evaluaciones.estructura[1].children[0]).isFinal, false, 'Una categoría anidada debe usar el estilo de media intermedia')
+  const outer = state.localGroup.evaluaciones.estructura[1]
+  outer.nombreCorto = 'EV1'
+  assert.equal(state.headerLayout.rows[0].find((cell) => cell.node?.id === 'outer').label, 'Final', 'La categoría desplegada muestra el nombre completo')
+  outer.colapsado = true
+  assert.equal(state.headerLayout.rows[0].find((cell) => cell.node?.id === 'outer').label, 'EV1', 'La categoría colapsada muestra el nombre corto')
+  assert.equal(state.headerLayout.rows[0].find((cell) => cell.node?.id === 'outer').title, 'Final', 'El nombre completo sigue disponible en la ayuda')
   state.localGroup.evaluaciones.estructura.pop()
   state.openWeightDialog(state.localGroup.evaluaciones.estructura[0])
   state.weightDialogMeanSettings.mode = 'truncate'
@@ -64,6 +70,19 @@ try {
   state.weightDialog = false
   state.localGroup.evaluaciones.resultados.student = { item: '6,75' }
   assert.equal(state.weightedNodeMean('student', state.localGroup.evaluaciones.estructura[0]), 6.75, 'La presentación no debe redondear los datos empleados para calcular medias')
+  state.openWeightDialog(state.localGroup.evaluaciones.estructura[0])
+  state.weightDialogMeanSettings.minimum = '1'
+  state.saveWeightDialog()
+  assert.equal(vm.getGroup().evaluaciones.estructura[0].meanDisplay.minimum, 1, 'La nota mínima se guarda con la categoría')
+  state.localGroup.evaluaciones.resultados.student.item = '0,25'
+  assert.equal(state.weightedNodeMean('student', state.localGroup.evaluaciones.estructura[0]), 1, 'La media respeta el mínimo configurado')
+  assert.equal(state.weightedNodeMean('student', { type: 'group', children: [state.localGroup.evaluaciones.estructura[0]] }), 1, 'La categoría superior recibe la nota mínima aplicada')
+  state.localGroup.evaluaciones.resultados.student.item = '6,75'
+  assert.equal(state.weightedNodeMean('student', state.localGroup.evaluaciones.estructura[0]), 6.75, 'Las notas superiores al mínimo no cambian')
+  state.openWeightDialog(state.localGroup.evaluaciones.estructura[0])
+  state.weightDialogMeanSettings.minimum = ''
+  state.saveWeightDialog()
+  assert.equal(vm.getGroup().evaluaciones.estructura[0].meanDisplay.minimum, undefined, 'El mínimo se puede quitar')
   const exam = { id: 'exam', type: 'item', documentAssessment: { maxPoints: 11 } }
   const shortExam = { id: 'short', type: 'item', documentAssessment: { maxPoints: 5 } }
   const rubric = { id: 'rubric', type: 'item', rubric: { categories: [
@@ -79,6 +98,14 @@ try {
   assert.equal(state.weightedNodeMean('student', exam), 10, 'Diez puntos en un examen de once siguen siendo un diez')
   assert.equal(state.weightedNodeMean('student', shortExam), 8, 'Una prueba sobre cinco se convierte a diez')
   assert.equal(state.weightedNodeMean('student', rubric), 5, 'Los criterios neutros no añaden puntos máximos a una rúbrica')
+  const sevenPointRubric = { id: 'seven', type: 'item', rubricScaleToTen: true, rubric: { categories: [{ id: 'work', type: 'range', range: { max: 7 } }] } }
+  state.localGroup.evaluaciones.resultados.student.seven = { type: 'rubric', total: 4, categories: { work: { points: 4 } } }
+  assert.equal(state.formattedRubricResult('student', sevenPointRubric), '5,71', 'La rúbrica decimalizada muestra dos decimales')
+  assert.equal(state.weightedNodeMean('student', sevenPointRubric), 5.71, 'La media recibe la nota decimalizada sin convertirla dos veces')
+  state.localGroup.evaluaciones.resultados.student.seven.total = 7
+  assert.equal(state.formattedRubricResult('student', sevenPointRubric), '10,00', 'La puntuación máxima se muestra con dos decimales')
+  sevenPointRubric.rubricScaleToTen = false
+  assert.equal(state.formattedRubricResult('student', sevenPointRubric), '7', 'Sin activar la opción se conserva la puntuación natural')
   assert.equal(state.weightedNodeMean('student', category), 23 / 3)
   state.localGroup.evaluaciones.resultados.student.exam = { type: 'document', total: 11, manualTotal: 11 }
   assert.equal(state.weightedNodeMean('student', exam), 11, 'El punto extra debe beneficiar a quien lo consigue')
@@ -152,6 +179,36 @@ try {
   } finally {
     globalThis.__testLoadRubric = oldLoader
   }
+  const calendar = { types: [{ id: 'start', eventKey: 'inicio-curso', lectivo: true }, { id: 'end', eventKey: 'fin-curso', lectivo: true }, { id: 'holiday', lectivo: false }], days: { '2026-11-01': 'start', '2026-11-30': 'holiday', '2026-12-31': 'end' } }
+  const newItemGroup = { id: 'new-item-group', subjectId: 'math', horario: [0, 1, 2, 3, 4].map((dia) => ({ dia, tramo: 0, subjectId: 'math' })), alumnos: [], evaluaciones: { estructura: [], resultados: {}, pesos: {} } }
+  const newItemVm = renderer.createApp(component, { group: newItemGroup, calendar, configurationMode: true }).mount({})
+  await nextTick()
+  const newItemState = newItemVm.$.setupState
+  await newItemState.openItemDialog()
+  newItemState.rubrics = [rubricDefinition]
+  newItemState.chooseItemRubric(rubricDefinition)
+  newItemState.itemForm.rubricScaleToTen = true
+  newItemState.itemForm.programmingDate = '2026-11-29'
+  newItemState.addItem()
+  assert.equal(newItemState.visibleStructure.length, 0, 'Un domingo no se puede añadir un ítem')
+  assert.equal(newItemState.isTeachingDate(new Date(2026, 10, 30)), false, 'El festivo está deshabilitado')
+  assert.equal(newItemState.isTeachingDate(new Date(2026, 11, 1)), true, 'El día de clase está habilitado')
+  newItemState.itemForm.programmingDate = '2026-12-01'
+  newItemState.addItem()
+  assert.equal(newItemState.visibleStructure.length, 1, 'Una rúbrica creada en el cuaderno aparece inmediatamente aunque tenga fecha y aún no esté evaluada')
+  const addedRubric = newItemState.visibleStructure[0]
+  assert.equal(addedRubric.rubric.id, 'rubric')
+  assert.equal(addedRubric.rubricScaleToTen, true, 'La opción se guarda en el ítem')
+  assert.equal(addedRubric.programming.date, '2026-12-01')
+  assert.equal(addedRubric.programming.source, 'gradebook')
+  newItemState.localGroup.evaluaciones.estructura.push({ ...JSON.parse(JSON.stringify(addedRubric)), id: 'scheduled', programming: { date: '2026-11-29', instrumentId: 'programmed-rubric' } })
+  assert.deepEqual(newItemState.visibleStructure.map((item) => item.id), [addedRubric.id], 'Una actividad añadida desde la programación sigue oculta hasta evaluarse')
+  newItemState.localGroup.evaluaciones.resultados.student = { scheduled: { type: 'rubric', evaluatedAt: '2026-11-29T12:00:00Z' } }
+  assert.ok(newItemState.visibleStructure.some((item) => item.id === 'scheduled'), 'La actividad programada aparece cuando se evalúa')
+  const reopened = renderer.createApp(component, { group: newItemVm.getGroup(), configurationMode: true }).mount({})
+  await nextTick()
+  assert.ok(reopened.$.setupState.visibleStructure.some((item) => item.id === addedRubric.id), 'La rúbrica añadida sigue visible después de guardar y reabrir el grupo')
+  assert.equal(reopened.$.setupState.findNode(addedRubric.id).node.rubricScaleToTen, true, 'La opción persiste al reabrir el cuaderno')
   const dragGroup = { id: 'drag-group', alumnos: [], evaluaciones: { estructura: [
     { id: 'outer', type: 'group', nivel: 1, children: [
       { id: 'inner', type: 'group', nivel: 2, children: [
@@ -163,6 +220,45 @@ try {
   ], resultados: { student: { one: '7', two: '8' } }, pesos: { inner: { one: 20, two: 30 } } } }
   const dragVm = renderer.createApp(component, { group: dragGroup, configurationMode: true }).mount({})
   await nextTick()
+  const positionVm = renderer.createApp(component, { group: dragGroup, configurationMode: true }).mount({})
+  await nextTick()
+  const position = positionVm.$.setupState
+  position.draggedNode = { id: 'root-item', type: 'item', nivel: 3 }
+  position.performDrop(position.findNode('outer').node)
+  assert.deepEqual(position.localGroup.evaluaciones.estructura.map((item) => item.id), ['root-item', 'outer'], 'Un ítem independiente queda antes de la categoría principal')
+  position.performDrop(position.findNode('inner').node)
+  assert.deepEqual(position.findNode('outer').node.children.map((item) => item.id), ['root-item', 'inner', 'direct'], 'Al soltarlo sobre una categoría intermedia se inserta como hermano anterior')
+  assert.deepEqual(position.headerLayout.resultColumns.map((cell) => cell.node.id), ['root-item', 'one', 'two', 'three', 'inner', 'direct', 'outer'], 'El orden visual coincide con el orden al arrastrar')
+  assert.equal(position.localGroup.evaluaciones.resultados.student.one, '7', 'El movimiento conserva las calificaciones')
+  const innerGroup = position.findNode('outer').node
+  innerGroup.children.push({ id: 'pizarra', type: 'group', nivel: 2, nombre: 'Pizarra 1', nombreCorto: 'P1', children: [{ id: 'pizarra-item', type: 'item', nombre: 'Pizarra' }] })
+  position.localGroup.evaluaciones.pesos.outer = { inner: 30, pizarra: 70 }
+  position.localGroup.evaluaciones.pesos.outer['root-item'] = 0
+  position.localGroup.evaluaciones.pesos.outer.direct = 0
+  assert.equal(position.subcategoryWeightLabel(position.findNode('inner').node), '30 %', 'Se muestra el peso relativo de cada subcategoría')
+  assert.equal(position.subcategoryWeightLabel(position.findNode('pizarra').node), '70 %')
+  assert.equal(position.subcategoryWeightLabel(position.findNode('direct').node), '0 %', 'También se muestra el peso de los ítems sin hijos')
+  position.localGroup.evaluaciones.resultados.student['pizarra-item'] = '8'
+  position.draggedNode = { id: 'pizarra', type: 'group', nivel: 2 }
+  position.performDrop(position.findNode('inner').node)
+  assert.deepEqual(innerGroup.children.map((item) => item.id), ['root-item', 'pizarra', 'inner', 'direct'], 'Una subcategoría se coloca inmediatamente antes de su hermana')
+  assert.deepEqual(position.headerLayout.rows[1].filter((cell) => cell.kind === 'group').map((cell) => cell.node.id), ['pizarra', 'inner'], 'La cabecera refleja el nuevo orden')
+  assert.equal(position.localGroup.evaluaciones.pesos.outer.pizarra, 70, 'Reordenar conserva los pesos')
+  assert.equal(position.localGroup.evaluaciones.resultados.student['pizarra-item'], '8', 'Reordenar conserva las calificaciones')
+  position.draggedNode = { id: 'inner', type: 'group', nivel: 2 }
+  position.performDrop(position.findNode('pizarra').node)
+  assert.deepEqual(innerGroup.children.map((item) => item.id), ['root-item', 'inner', 'pizarra', 'direct'], 'También funciona al mover la categoría en la otra dirección')
+  position.draggedNode = { id: 'pizarra', type: 'group', nivel: 2 }
+  position.performDrop(position.findNode('root-item').node)
+  assert.deepEqual(innerGroup.children.map((item) => item.id), ['pizarra', 'root-item', 'inner', 'direct'], 'Una categoría puede colocarse antes de un ítem hermano')
+  position.draggedNode = { id: 'pizarra', type: 'group', nivel: 2 }
+  position.performDrop(position.findNode('direct').node)
+  assert.deepEqual(innerGroup.children.map((item) => item.id), ['root-item', 'inner', 'pizarra', 'direct'], 'Una categoría puede moverse en cualquier dirección sobre un ítem')
+  const columns = position.headerLayout.resultColumns.map((cell) => cell.node.id)
+  assert.equal(columns.indexOf('direct'), columns.indexOf('pizarra') + 1, 'La media no se intercala entre la categoría y el ítem destino')
+  position.draggedNode = { id: 'direct', type: 'item', nivel: 3 }
+  position.performDrop(position.findNode('pizarra').node)
+  assert.deepEqual(innerGroup.children.map((item) => item.id), ['root-item', 'inner', 'direct', 'pizarra'], 'El ítem hermano también puede ir antes de la categoría')
   const drag = dragVm.$.setupState
   drag.draggedNode = { id: 'three', type: 'item', nivel: 3 }
   drag.performDrop(drag.findNode('one').node)

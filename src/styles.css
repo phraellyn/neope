@@ -112,6 +112,8 @@ body { margin: 0; background: #f8f9fe; }
 .gradebook-filler-heading { background: #638cba !important; }
 .gradebook-header-cell { overflow: hidden; transition: background-color .15s ease, box-shadow .15s ease; }
 .gradebook-header-label { display: block; overflow: hidden; padding-inline: 5px; user-select: none; text-overflow: ellipsis; white-space: nowrap; }
+.gradebook-header-weight { display: block; color: rgba(255,255,255,.8); font-size: .6rem; font-weight: 400; line-height: 1.1; white-space: nowrap; }
+.gradebook-header-weight-group { padding-left: 24px; text-align: left; }
 .gradebook-configuration .gradebook-header-item, .gradebook-configuration .gradebook-header-group, .gradebook-configuration .gradebook-header-label { cursor: grab; touch-action: none; }
 .gradebook-configuration .gradebook-header-item:active, .gradebook-configuration .gradebook-header-group:active, .gradebook-configuration .gradebook-header-label:active { cursor: grabbing; }
 .gradebook-configuration .gradebook-header-mean .gradebook-header-label { cursor: pointer; }
