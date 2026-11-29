@@ -1,6 +1,7 @@
 <script setup>
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { isInternalTemplate, migrateDocumentTemplate, readDocumentTemplate } from './utils/documentTemplate'
+import { updateDocumentAssessmentStructure } from './utils/documentAssessmentPlacement'
 import {
   collection,
   deleteDoc,
@@ -4838,21 +4839,13 @@ function addGradebookColumn() {
 }
 
 function applyDocumentAssessmentToLoadedGroups({ documentId, previousGroupId, groupId, item }) {
-  const linkedItemIds = (nodes = []) => nodes.flatMap((node) => {
-    if (node?.type === 'item' && node.documentAssessment?.documentId === documentId) return [node.id]
-    return node?.type === 'group' ? linkedItemIds(node.children || []) : []
-  })
-  const removeItem = (nodes = []) => nodes.flatMap((node) => {
-    if (node?.type === 'item' && node.documentAssessment?.documentId === documentId) return []
-    if (node?.type === 'group') return [{ ...node, children: removeItem(node.children || []) }]
-    return [node]
-  })
   teacherGroups.value = teacherGroups.value.map((group) => {
     if (![previousGroupId, groupId].filter(Boolean).includes(group.id)) return group
     const previousStructure = group.evaluaciones?.estructura || []
-    const removedIds = linkedItemIds(previousStructure).filter((id) => !(group.id === groupId && item?.id === id))
-    const structure = removeItem(previousStructure)
-    if (group.id === groupId && item) structure.push(JSON.parse(JSON.stringify(item)))
+    const nextItem = group.id === groupId ? item : null
+    const updated = updateDocumentAssessmentStructure(previousStructure, documentId, nextItem)
+    const { structure, removedIds } = updated
+    if (nextItem && !updated.item) structure.push(JSON.parse(JSON.stringify(nextItem)))
     const resultados = JSON.parse(JSON.stringify(group.evaluaciones?.resultados || {}))
     if (removedIds.length) Object.values(resultados).forEach((studentResults) => removedIds.forEach((id) => delete studentResults[id]))
     return {

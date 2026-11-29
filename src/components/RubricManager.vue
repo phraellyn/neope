@@ -11,6 +11,7 @@ import {
   saveRubric as persistRubric,
 } from '../services/rubricRepository'
 import { showAppErrorToast } from '../composables/useAppErrorToast'
+import { clearCurricularAlignments, hasCurricularAlignment } from '../utils/curricularAlignment'
 
 const props = defineProps({
   teacherId: { type: String, default: '' },
@@ -32,6 +33,7 @@ const deleteDialog = ref(false)
 const deleteTarget = ref(null)
 const alignmentDialog = ref(false)
 const alignmentTarget = ref(null)
+const clearAlignmentScope = ref('')
 const globalLaw = ref({ keyCompetencies: [], operationalDescriptors: [] })
 const subjectLaw = ref({ specificCompetencies: [], evaluationCriteria: [] })
 const loadingLaw = ref(false)
@@ -108,6 +110,7 @@ const selectedCriterionIds = computed({
     if (alignmentTarget.value) alignmentTarget.value.alignment.criterionIds = value
   },
 })
+const rubricHasAlignments = computed(() => editor.value.categories.some((category) => hasCurricularAlignment(category.alignment)))
 const relevantDescriptors = computed(() => {
   const selectedCriteria = evaluationCriteria.value.filter((criterion) => selectedCriterionIds.value.includes(criterion.id))
   const descriptorIds = new Set(selectedCriteria.flatMap((criterion) => [
@@ -125,6 +128,13 @@ function alignmentSummary(category) {
   const evidence = category.alignment?.descriptorEvidence?.filter((item) => item.strength)?.length || 0
   if (!criteria && !evidence) return 'Sin vinculación curricular'
   return `${criteria} criterio${criteria === 1 ? '' : 's'} · ${evidence} evidencia${evidence === 1 ? '' : 's'}`
+}
+
+function clearRubricAlignments() {
+  if (suggestingLevelId.value) return
+  const categories = clearAlignmentScope.value === 'category' ? [alignmentTarget.value] : editor.value.categories
+  clearCurricularAlignments(categories)
+  clearAlignmentScope.value = ''
 }
 
 function rubricStructureLabel(rubric) {
@@ -437,6 +447,9 @@ defineExpose({ newRubric, closeEditor, save, duplicateActive: () => duplicateRub
       </div>
 
       <div class="rubric-categories">
+        <div class="rubric-clear-alignments">
+          <v-btn variant="text" size="small" color="error" prepend-icon="mdi-link-off" :disabled="!rubricHasAlignments || Boolean(suggestingLevelId)" @click="clearAlignmentScope = 'all'">Borrar todas las vinculaciones curriculares</v-btn>
+        </div>
         <article v-for="(category, categoryIndex) in editor.categories" :key="category.id" class="rubric-category">
           <header>
             <span class="rubric-category-number">{{ categoryIndex + 1 }}</span>
@@ -494,6 +507,7 @@ defineExpose({ newRubric, closeEditor, save, duplicateActive: () => duplicateRub
         <v-card-title>
           <div><small>Vinculación curricular</small><strong>{{ alignmentTarget?.title || 'Categoría' }}</strong></div>
           <v-spacer />
+          <v-btn icon="mdi-link-off" variant="text" size="small" color="error" title="Borrar vinculaciones de esta categoría" aria-label="Borrar vinculaciones de esta categoría" :disabled="!hasCurricularAlignment(alignmentTarget?.alignment) || Boolean(suggestingLevelId)" @click="clearAlignmentScope = 'category'" />
           <v-btn icon="mdi-close" variant="text" aria-label="Cerrar" @click="alignmentDialog = false" />
         </v-card-title>
         <v-divider />
@@ -533,6 +547,14 @@ defineExpose({ newRubric, closeEditor, save, duplicateActive: () => duplicateRub
         </v-card-text>
         <v-divider />
         <v-card-actions><v-spacer /><v-btn color="primary" variant="flat" @click="alignmentDialog = false">Aceptar</v-btn></v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <v-dialog :model-value="Boolean(clearAlignmentScope)" max-width="500" @update:model-value="value => { if (!value) clearAlignmentScope = '' }">
+      <v-card>
+        <v-card-title>Borrar vinculaciones curriculares</v-card-title>
+        <v-card-text>{{ clearAlignmentScope === 'category' ? 'Se borrarán todos los criterios y evidencias de esta categoría.' : 'Se borrarán todos los criterios y evidencias de todas las categorías de esta rúbrica.' }} Después guarda la rúbrica para conservar el cambio.</v-card-text>
+        <v-card-actions><v-spacer /><v-btn variant="text" @click="clearAlignmentScope = ''">Cancelar</v-btn><v-btn color="error" variant="flat" @click="clearRubricAlignments">Borrar vinculaciones</v-btn></v-card-actions>
       </v-card>
     </v-dialog>
 

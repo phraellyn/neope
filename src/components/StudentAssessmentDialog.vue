@@ -219,6 +219,7 @@ watch(() => props.modelValue, (open) => {
         <DocumentAssessmentMatrix
           :exercises="exercises"
           :selected-achievement-ids="selectedAchievementIds"
+          :alignment="item?.documentAssessment?.alignment || null"
           :title="''"
           selectable
           @toggle-achievement="toggleAchievement"

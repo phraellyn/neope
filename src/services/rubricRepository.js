@@ -162,6 +162,15 @@ export async function loadRubrics(ownerId) {
     ))
 }
 
+export async function loadRubricById(rubricId, ownerId) {
+  if (!rubricId || !ownerId) throw new Error('No se encuentra la rúbrica original.')
+  const snapshot = await getDoc(doc(db, 'rubricas', rubricId))
+  if (!snapshot.exists()) throw new Error('La rúbrica original ya no existe.')
+  const rubric = normalizeRubric(snapshot)
+  if (rubric.ownerId !== ownerId) throw new Error('La rúbrica original no pertenece a esta cuenta.')
+  return rubric
+}
+
 export async function saveRubric(rubric, ownerId) {
   if (!ownerId) throw new Error('No hay una cuenta de profesor activa.')
   const payload = payloadForRubric(rubric, ownerId)

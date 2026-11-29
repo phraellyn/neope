@@ -122,6 +122,14 @@ try {
   }
   state.editDocument(saved)
   assert.match(state.activeDocumentCode(state.selectedTemplates.value[0]), /Contenido editado/)
+  const wholeAlignment = { criterionIds: ['criterion-1'], criterionEvidence: [{ criterionId: 'criterion-1', strength: 'strong' }], descriptorEvidence: [], source: 'manual' }
+  const alignedState = component.setup({ ...props }, { expose() {}, emit() {} })
+  alignedState.editDocument({ ...saved, assessment: { evaluable: true, shortName: 'Prueba', alignment: wholeAlignment } })
+  assert.deepEqual(alignedState.documentAssessment.alignment, wholeAlignment, 'Al reabrir el documento se recupera la vinculación global')
+  assert.deepEqual(alignedState.documentAssessmentItem('saved').documentAssessment.alignment, wholeAlignment, 'El cuaderno recibe la vinculación global')
+  assert.deepEqual(alignedState.captureDraft().assessment.alignment, wholeAlignment, 'El borrador conserva la vinculación global')
+  alignedState.editDocument(saved)
+  assert.equal(alignedState.documentAssessment.alignment, null, 'La vinculación de otro documento no se arrastra al abrir uno sin ella')
   const recycleTemplate = { id: 'recycle', archivo: 'recycle.tex', nombre: 'Examen', codigo: String.raw`% neope:document {"version":2,"content":"code","assessment":true,"command":"cabecera"}
 % neope:field {"key":"course","type":"group","argument":1}
 % neope:field {"key":"date","type":"date","argument":2}

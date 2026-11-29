@@ -45,6 +45,24 @@ export function rubricSnapshot(rubric) {
   }
 }
 
+// Las respuestas guardadas se identifican por categoría y nivel. Cambiar
+// sus puntos o eliminarlos al recargar alteraría correcciones existentes.
+export function compatibleRubricScoring(previous, next) {
+  const before = rubricSnapshot(previous)
+  const after = rubricSnapshot(next)
+  if (!before || !after || before.id !== after.id || before.categories.length !== after.categories.length) return false
+  const nextCategories = new Map(after.categories.map((category) => [category.id, category]))
+  if (nextCategories.size !== after.categories.length) return false
+  return before.categories.every((category) => {
+    const updated = nextCategories.get(category.id)
+    if (!updated || updated.type !== category.type) return false
+    if (category.type === 'range') return category.range.min === updated.range.min && category.range.max === updated.range.max
+    if (category.levels.length !== updated.levels.length) return false
+    const levels = new Map(updated.levels.map((level) => [level.id, level.points]))
+    return levels.size === updated.levels.length && category.levels.every((level) => levels.has(level.id) && levels.get(level.id) === level.points)
+  })
+}
+
 function defaultCategoryScore(category) {
   if (category.type === 'range') {
     const min = Math.min(integer(category.range?.min), integer(category.range?.max, 3))

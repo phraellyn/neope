@@ -7,23 +7,11 @@ import {
   writeBatch,
 } from 'firebase/firestore'
 import { db } from './firebase.js'
+import { updateDocumentAssessmentStructure } from '../utils/documentAssessmentPlacement.js'
 
 function clone(value, fallback = null) {
   if (value === undefined || value === null) return fallback
   return JSON.parse(JSON.stringify(value))
-}
-
-function removeDocumentItem(nodes = [], documentId) {
-  const removedIds = []
-  const visit = (items) => items.flatMap((node) => {
-    if (node?.type === 'item' && node.documentAssessment?.documentId === documentId) {
-      removedIds.push(node.id)
-      return []
-    }
-    if (node?.type === 'group') return [{ ...node, children: visit(Array.isArray(node.children) ? node.children : []) }]
-    return [node]
-  })
-  return { structure: visit(Array.isArray(nodes) ? nodes : []), removedIds }
 }
 
 async function clearStudentResults(groupId, itemIds = []) {
@@ -49,18 +37,13 @@ async function updateGroupAssessment(groupId, documentId, item = null) {
     if (!snapshot.exists()) throw new Error('El grupo elegido para evaluar ya no existe.')
     const data = snapshot.data() || {}
     const evaluation = clone(data.evaluation, {}) || {}
-    const removed = removeDocumentItem(evaluation.structure, documentId)
-    removedIds = removed.removedIds
-    const structure = removed.structure
+    const updated = updateDocumentAssessmentStructure(evaluation.structure, documentId, item)
+    removedIds = updated.removedIds
+    const structure = updated.structure
     // Los documentos programados no ocupan una columna hasta que se evalúa
     // por primera vez a un alumno. Si la columna ya existe, una edición del
     // documento sí debe mantenerla actualizada.
-    if (item && removedIds.length) {
-      const previousId = removedIds[0]
-      savedItem = { ...clone(item, {}), id: previousId || item.id }
-      structure.push(savedItem)
-      removedIds = removedIds.filter((id) => id !== savedItem.id)
-    }
+    savedItem = updated.item
     transaction.update(reference, {
       evaluation: { ...evaluation, structure },
       updatedAt: new Date().toISOString(),

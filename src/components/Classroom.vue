@@ -134,6 +134,7 @@ function pendingDocumentItem(documentData, date) {
     documentAssessment: {
       documentId: documentData.id,
       maxPoints: Number(assessment.maxPoints) || 0,
+      ...(assessment.alignment ? { alignment: JSON.parse(JSON.stringify(assessment.alignment)) } : {}),
       exercises: (documentData.ejercicios || [])
         .filter((entry) => entry?.exerciseId)
         .map((entry, order) => ({

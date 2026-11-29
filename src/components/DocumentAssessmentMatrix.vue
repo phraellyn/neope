@@ -4,6 +4,8 @@ import { computed, ref } from 'vue'
 import ExercisePdfPreview from './ExercisePdfPreview.vue'
 import lomloeMathLaw from '../data/lomloeMathLaw.json'
 import { criterionStrength } from '../utils/criterionEvidence'
+import RubricAlignmentBadges from './RubricAlignmentBadges.vue'
+import { hasCurricularAlignment } from '../utils/curricularAlignment'
 
 const props = defineProps({
   exercises: { type: Array, default: () => [] },
@@ -14,6 +16,7 @@ const props = defineProps({
   badge: { type: String, default: '' },
   feedback: { type: Object, default: () => ({}) },
   feedbackEditable: { type: Boolean, default: false },
+  alignment: { type: Object, default: null },
 })
 
 const emit = defineEmits(['toggle-achievement', 'update-feedback'])
@@ -76,6 +79,7 @@ function fallbackReferenceCode(id, type) {
 }
 
 function achievementAlignment(achievement) {
+  if (props.alignment) return { criteria: [], evidence: [] }
   if (achievement && alignmentCache.has(achievement)) return alignmentCache.get(achievement)
   const alignment = achievement?.alignment || {}
   const evidence = (alignment.descriptorEvidence || []).map((item) => {
@@ -105,7 +109,7 @@ function achievementAlignment(achievement) {
 </script>
 
 <template>
-  <section class="assessment-matrix" :class="{ 'without-heading': !hasHeading }">
+  <section class="assessment-matrix" :class="{ 'without-heading': !hasHeading, 'with-alignment': hasCurricularAlignment(alignment) }">
     <header v-if="hasHeading" class="assessment-matrix-heading">
       <div>
         <v-icon icon="mdi-table-check" size="21" />
@@ -116,6 +120,10 @@ function achievementAlignment(achievement) {
       </div>
       <strong v-if="badge">{{ badge }}</strong>
     </header>
+    <div v-if="hasCurricularAlignment(alignment)" class="assessment-matrix-global-alignment">
+      <strong>Vinculación curricular de la prueba</strong>
+      <RubricAlignmentBadges :alignment="alignment" />
+    </div>
     <div class="assessment-matrix-grid assessment-matrix-columns">
       <strong>Resolución</strong><strong>Logros</strong>
     </div>
@@ -214,6 +222,9 @@ function achievementAlignment(achievement) {
 <style scoped>
 .assessment-matrix { display: grid; width: 100%; height: 100%; min-height: 0; grid-template-rows: auto auto minmax(0, 1fr); overflow: hidden; background: #f3f6fa; }
 .assessment-matrix.without-heading { grid-template-rows: auto minmax(0, 1fr); }
+.assessment-matrix.with-alignment { grid-template-rows: auto auto auto minmax(0, 1fr); }
+.assessment-matrix.without-heading.with-alignment { grid-template-rows: auto auto minmax(0, 1fr); }
+.assessment-matrix-global-alignment { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid #d3deea; background: #fff; color: #315981; font-size: .72rem; }
 .assessment-matrix-heading { display: flex; min-width: 0; min-height: 50px; align-items: center; justify-content: space-between; gap: 16px; padding: 7px 14px; border-bottom: 1px solid #d3deea; background: #fff; color: #315981; }
 .assessment-matrix-heading > div { display: flex; min-width: 0; align-items: center; gap: 9px; }
 .assessment-matrix-heading span { display: grid; min-width: 0; gap: 1px; }

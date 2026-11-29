@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import lomloeMathLaw from '../data/lomloeMathLaw.json'
+import { criterionStrength } from '../utils/criterionEvidence'
 
 const props = defineProps({ alignment: { type: Object, default: () => ({}) } })
 
@@ -28,7 +29,7 @@ const references = computed(() => {
     const criterion = criteriaById.get(id)
     const competence = competenceById.get(criterion?.competenceId)
     const ids = [...new Set([...(criterion?.descriptorIds || []), ...(competence?.descriptorIds || [])])]
-    return { id, code: criterion?.code || fallback(id), description: criterion?.description || '', strength: strongest(ids.map((descriptorId) => evidenceById.get(descriptorId)).filter(Boolean)) }
+    return { id, code: criterion?.code || fallback(id), description: criterion?.description || '', strength: criterionStrength(props.alignment, id, ids) || strongest(ids.map((descriptorId) => evidenceById.get(descriptorId)).filter(Boolean)) }
   })
   return { criteria, evidence: evidence.map((item) => ({ id: item.descriptorId, code: item.descriptor?.code || fallback(item.descriptorId), description: item.descriptor?.description || '', strength: item.strength })) }
 })

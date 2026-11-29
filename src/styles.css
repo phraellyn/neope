@@ -230,7 +230,7 @@ body { margin: 0; background: #f8f9fe; }
 .merits-rewards .gradebook-range-scores button { min-height: 34px; padding: 0 11px; border: 1px solid #d5e0eb; border-radius: 17px; background: #fafbfd; color: #315f94; font-size: .71rem; font-weight: 800; cursor: pointer; }
 .merits-rewards .gradebook-range-scores button:disabled { opacity: .42; cursor: default; }
 .merits-history { grid-column: 2; padding: 0 11px 11px; color: #788ba0; font-size: .68rem; }
-.gradebook-weight-form { display: grid; gap: 14px; }.gradebook-weight-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(210px, 2fr); align-items: center; gap: 16px; }.gradebook-weight-label { overflow: hidden; color: #315f94; font-size: .76rem; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.gradebook-weight-form { display: grid; gap: 14px; }.gradebook-weight-row { display: grid; grid-template-columns: minmax(65px, 1fr) minmax(90px, 2fr) 80px; align-items: center; gap: 10px; }.gradebook-weight-label { overflow: hidden; color: #315f94; font-size: .76rem; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }.gradebook-mean-settings, .gradebook-conditional-settings { display: grid; gap: 10px; }.gradebook-mean-settings small { color: #71839a; }
 .gradebook-document-assessment { display: flex; height: 100%; min-height: 0; flex-direction: column; }
 .gradebook-document-assessment-title { display: grid !important; grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr); align-items: center; gap: 12px; padding: 10px 14px !important; }
 .gradebook-document-student { display: flex; min-width: 0; align-items: center; gap: 8px; }

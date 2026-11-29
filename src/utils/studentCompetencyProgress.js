@@ -105,7 +105,22 @@ function studentTotals(studentId, items, documentAchievements, context) {
 
     if (item.documentAssessment && result.type === 'document') {
       const selected = new Set(result.selectedAchievementIds || [])
-      ;(documentAchievements.get(item.id) || []).forEach((achievement) => {
+      const achievements = documentAchievements.get(item.id) || []
+      // Una vinculación global sustituye las antiguas vinculaciones por logro,
+      // incluso si se ha dejado expresamente vacía.
+      if (item.documentAssessment.alignment && typeof item.documentAssessment.alignment === 'object') {
+        const rawScore = Number.isFinite(result.manualTotal) ? result.manualTotal : result.total
+        const score = rawScore === null || rawScore === undefined || rawScore === ''
+          ? achievements.reduce((sum, achievement) => sum + (selected.has(achievement.key) ? finiteNonNegative(achievement.points) : 0), 0)
+          : Number(rawScore)
+        const configuredMaximum = Number(item.documentAssessment.maxPoints)
+        const maximum = Number.isFinite(configuredMaximum) && configuredMaximum > 0
+          ? configuredMaximum
+          : achievements.reduce((sum, achievement) => sum + finiteNonNegative(achievement.points), 0)
+        if (Number.isFinite(score)) addAlignedScore(totals, item.documentAssessment.alignment, score, maximum, context)
+        return
+      }
+      ;achievements.forEach((achievement) => {
         const points = finiteNonNegative(achievement.points)
         addAlignedScore(totals, achievement.alignment, selected.has(achievement.key) ? points : 0, points, context)
       })

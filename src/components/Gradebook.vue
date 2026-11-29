@@ -13,7 +13,7 @@ import {
   saveStudentIdentities,
   studentIdentityDiagnostics,
 } from '../services/localStudentIdentity'
-import { loadRubrics } from '../services/rubricRepository'
+import { loadRubricById, loadRubrics } from '../services/rubricRepository'
 import { showAppErrorToast } from '../composables/useAppErrorToast'
 import DocumentAssessmentMatrix from './DocumentAssessmentMatrix.vue'
 import RubricAlignmentBadges from './RubricAlignmentBadges.vue'
@@ -24,6 +24,7 @@ import { documentAssessmentNavigation } from '../utils/documentAssessmentNavigat
 import { madridDay, validTrainingDate } from '../../functions/trainingDateRange'
 import {
   createRubricAssessment,
+  compatibleRubricScoring,
   rubricAssessmentTotal,
   rubricRangeValues,
   rubricSnapshot,
@@ -233,12 +234,22 @@ const deleteGroupDialog = ref(false)
 const pendingDeleteGroup = ref(null)
 const editNodeDialog = ref(false)
 const editNodeForm = ref({ id: null, nombre: '', nombreCorto: '', programmingDate: '' })
+const rubricReloadCandidate = ref(null)
+const rubricReloadLoading = ref(false)
+const rubricReloadError = ref('')
+let rubricReloadSequence = 0
 const weightDialog = ref(false)
 const weightDialogTitle = ref('')
 const weightDialogParentId = ref(null)
 const weightDialogNodes = ref([])
 const weightDialogWeights = ref({})
 const weightDialogMeanSettings = ref(null)
+const meanRoundingOptions = [
+  { title: 'Media con dos decimales', value: 'decimal' },
+  { title: 'Redondeo matemático', value: 'nearest' },
+  { title: 'Truncamiento', value: 'truncate' },
+  { title: 'Redondeo al alza', value: 'up' },
+]
 const suppressTitleClick = ref(false)
 let revision = 0
 let localIdentitySaveTimer = null
@@ -1006,7 +1017,37 @@ function weightedNodeMean(studentId, node) {
   if (!node) return null
   // Los méritos son un saldo de convivencia, no una calificación: deben
   // mostrarse como columna independiente sin contaminar las medias.
-  if (node.type === 'item') return node.merits ? null : numericResult(studentId, node.id)
+  if (node.type === 'item') {
+    if (node.merits) return null
+    const score = numericResult(studentId, node.id)
+    if (score === null) return null
+    let maximum = 10
+    if (node.documentAssessment) {
+      const configured = Number(node.documentAssessment.maxPoints)
+      // Las pruebas antiguas pueden no tener una puntuación máxima guardada.
+      // Los puntos por encima de diez en un examen son puntos extra, no
+      // incrementan el denominador de quienes han obtenido diez.
+      if (Number.isFinite(configured) && configured > 0) maximum = Math.min(configured, 10)
+    } else if (node.rubric) {
+      const result = resultFor(studentId, node.id)
+      const categoryScores = result && typeof result === 'object' ? result.categories : null
+      const categories = Array.isArray(node.rubric.categories) ? node.rubric.categories : []
+      maximum = categories.reduce((sum, category) => {
+        // Un nivel neutro no se evalúa y tampoco aporta puntos posibles.
+        if (categoryScores && categoryScores[category.id]?.points == null) return sum
+        if (category.type === 'range') {
+          const max = Number(category.range?.max)
+          return sum + (Number.isFinite(max) ? Math.max(0, max) : 0)
+        }
+        const points = (category.levels || [])
+          .map((level) => level.points === null || level.points === undefined || level.points === '-' || level.points === '' ? NaN : Number(level.points))
+          .filter(Number.isFinite)
+        return sum + Math.max(0, ...points)
+      }, 0)
+      if (maximum <= 0) return null
+    }
+    return Math.min(node.documentAssessment ? 11 : 10, Math.max(0, score / maximum * 10))
+  }
   const weights = localGroup.value.evaluaciones.pesos?.[node.id] || {}
   const values = node.children.map((child) => ({
     value: weightedNodeMean(studentId, child),
@@ -1036,15 +1077,22 @@ function openWeightDialog(node) {
   weightDialogParentId.value = parentId
   weightDialogNodes.value = nodes
   weightDialogWeights.value = Object.fromEntries(nodes.map((child) => [child.id, savedWeights[child.id] === undefined ? 100 : Math.max(0, Number(savedWeights[child.id]) || 0)]))
-  weightDialogMeanSettings.value = node.type === 'group' ? normalizeMeanDisplay(node.meanDisplay) : null
+  weightDialogMeanSettings.value = node.type === 'group'
+    ? { threshold: 4, belowMode: 'truncate', aboveMode: 'nearest', ...normalizeMeanDisplay(node.meanDisplay) }
+    : null
   weightDialog.value = true
+}
+
+function normalizedWeight(value) {
+  const number = Number(String(value ?? '').replace(',', '.'))
+  return Number.isFinite(number) ? Math.round(Math.min(100, Math.max(0, number)) * 2) / 2 : 0
 }
 
 function saveWeightDialog() {
   if (!weightDialogParentId.value) return
   if (!localGroup.value.evaluaciones.pesos || typeof localGroup.value.evaluaciones.pesos !== 'object') localGroup.value.evaluaciones.pesos = {}
   localGroup.value.evaluaciones.pesos[weightDialogParentId.value] = Object.fromEntries(
-    weightDialogNodes.value.map((node) => [node.id, Math.max(0, Number(weightDialogWeights.value[node.id]) || 0)]),
+    weightDialogNodes.value.map((node) => [node.id, normalizedWeight(weightDialogWeights.value[node.id])]),
   )
   if (weightDialogMeanSettings.value) {
     const node = findNode(weightDialogParentId.value)?.node
@@ -1091,15 +1139,26 @@ function moveItemIntoGroup(itemId, groupId) {
   markDirty()
 }
 
-function moveItemToRootEnd(itemId) {
-  const sourceLocation = findNode(itemId)
-  if (!sourceLocation || sourceLocation.node.type !== 'item' || !sourceLocation.parent) return
-  const item = detachNode(itemId, { prune: false })
-  if (!item) return
+function moveNodeToRootEnd(nodeId) {
+  const sourceLocation = findNode(nodeId)
+  if (!sourceLocation || !sourceLocation.parent || (sourceLocation.node.type !== 'item' && !(sourceLocation.node.type === 'group' && sourceLocation.node.nivel === 2))) return
+  const node = detachNode(nodeId, { prune: false })
+  if (!node) return
   // La estructura raíz es el final natural para un ítem que se saca de su
   // grupo. Se conserva el orden del resto de columnas y el ítem queda último.
-  structure.value.push(item)
+  structure.value.push(node)
   localGroup.value.evaluaciones.estructura = pruneEmptyGroups(structure.value)
+  markDirty()
+}
+
+function moveItemBefore(itemId, targetId) {
+  const source = findNode(itemId)
+  const target = findNode(targetId)
+  if (!source || !target || source.node.type !== 'item' || target.node.type !== 'item'
+    || !source.parent || source.parent.id !== target.parent?.id || source.node.id === target.node.id) return
+  const [item] = source.nodes.splice(source.index, 1)
+  const targetIndex = source.nodes.findIndex((node) => node.id === targetId)
+  source.nodes.splice(targetIndex, 0, item)
   markDirty()
 }
 
@@ -1126,14 +1185,17 @@ function performDrop(target) {
   if (!source || !target) return
 
   if (target.type === 'root') {
-    if (source.type === 'item') moveItemToRootEnd(source.id)
+    moveNodeToRootEnd(source.id)
     return
   }
   if (!validDrop(target)) return
 
   if (source.type === 'item' && target.type === 'item') {
+    const sourceLocation = findNode(source.id)
     const targetLocation = findNode(target.id)
-    if (targetLocation?.parent?.nivel === 2) moveItemIntoGroup(source.id, targetLocation.parent.id)
+    if (sourceLocation?.parent && sourceLocation.parent.id === targetLocation?.parent?.id) moveItemBefore(source.id, target.id)
+    else if (sourceLocation?.parent && targetLocation && !targetLocation.parent) moveNodeToRootEnd(source.id)
+    else if (targetLocation?.parent?.nivel === 2) moveItemIntoGroup(source.id, targetLocation.parent.id)
     else requestFusion(2, source.id, target.id)
     return
   }
@@ -1169,12 +1231,24 @@ function movePointerDrag(event) {
   dragPreview.value = { label: state.label, x: event.clientX + 14, y: event.clientY + 14 }
   const pointElement = document.elementFromPoint(event.clientX, event.clientY)
   const rootTarget = pointElement?.closest?.('[data-gradebook-root-target]')
-  if (rootTarget && draggedNode.value?.type === 'item') {
+  if (rootTarget && (draggedNode.value?.type === 'item' || (draggedNode.value?.type === 'group' && draggedNode.value?.nivel === 2))) {
     dropTargetId.value = '__gradebook-root__'
     return
   }
   const targetElement = pointElement?.closest?.('[data-gradebook-node-id]')
-  const target = targetElement ? findNode(targetElement.dataset.gradebookNodeId)?.node : null
+  const targetLocation = targetElement ? findNode(targetElement.dataset.gradebookNodeId) : null
+  const target = targetLocation?.node
+  const sourceLocation = draggedNode.value ? findNode(draggedNode.value.id) : null
+  if (sourceLocation?.parent && target?.type === 'item' && !targetLocation.parent
+    && (draggedNode.value.type === 'item' || (draggedNode.value.type === 'group' && draggedNode.value.nivel === 2))) {
+    dropTargetId.value = '__gradebook-root__'
+    return
+  }
+  if (!target && pointElement?.closest?.('.gradebook-table thead')
+    && (draggedNode.value?.type === 'item' || (draggedNode.value?.type === 'group' && draggedNode.value?.nivel === 2))) {
+    dropTargetId.value = '__gradebook-root__'
+    return
+  }
   dropTargetId.value = target && validDrop(target) ? target.id : null
 }
 
@@ -1207,10 +1281,40 @@ function openNodeEditDialog(node) {
     nombreCorto: node.nombreCorto || '',
     programmingDate: node.programming?.date || todayIso(),
   }
+  rubricReloadCandidate.value = null
+  rubricReloadError.value = ''
+  rubricReloadLoading.value = false
+  rubricReloadSequence += 1
   editNodeDialog.value = true
 }
 
+async function reloadNodeRubric() {
+  const itemId = editNodeForm.value.id
+  const location = findNode(itemId)
+  const original = location?.node?.rubric
+  if (!original || rubricReloadLoading.value) return
+  const sequence = ++rubricReloadSequence
+  rubricReloadLoading.value = true
+  rubricReloadError.value = ''
+  rubricReloadCandidate.value = null
+  try {
+    const latest = await loadRubricById(original.id, props.teacherId)
+    if (sequence !== rubricReloadSequence || !editNodeDialog.value || editNodeForm.value.id !== itemId) return
+    if ((original.course && latest.course && original.course !== latest.course)
+      || (original.subjectId && latest.subjectId && original.subjectId !== latest.subjectId)
+      || !compatibleRubricScoring(original, latest)) {
+      throw new Error('La rúbrica original tiene una estructura o puntuaciones incompatibles con las correcciones guardadas. No se ha actualizado para evitar cambiar las notas.')
+    }
+    rubricReloadCandidate.value = rubricSnapshot(latest)
+  } catch (error) {
+    if (sequence === rubricReloadSequence && editNodeDialog.value && editNodeForm.value.id === itemId) rubricReloadError.value = error?.message || 'No se ha podido recargar la rúbrica.'
+  } finally {
+    if (sequence === rubricReloadSequence) rubricReloadLoading.value = false
+  }
+}
+
 function saveNodeEdit() {
+  if (rubricReloadLoading.value) return
   const nombre = editNodeForm.value.nombre.trim()
   const nombreCorto = editNodeForm.value.nombreCorto.trim()
   const location = findNode(editNodeForm.value.id)
@@ -1220,6 +1324,7 @@ function saveNodeEdit() {
   if (location.node.rubric && editNodeForm.value.programmingDate) {
     location.node.programming = { ...(location.node.programming || {}), date: editNodeForm.value.programmingDate }
   }
+  if (location.node.rubric && rubricReloadCandidate.value) location.node.rubric = clone(rubricReloadCandidate.value)
   editNodeDialog.value = false
   markDirty()
 }
@@ -1465,7 +1570,7 @@ defineExpose({
                 <div class="gradebook-student-heading-count">Alumnos <small>{{ students.length }}</small></div>
               </div>
             </th>
-            <th v-if="rowIndex === 0" :rowspan="headerLayout.depth" class="gradebook-training-heading" :title="`Ejercicios autoevaluados · ${trainingDateRangeLabel}`" :aria-label="`Ejercicios autoevaluados · ${trainingDateRangeLabel}`"><v-btn v-if="configurationMode" icon="mdi-calendar-range" size="x-small" variant="text" :color="trainingStartDate ? 'white' : undefined" aria-label="Configurar fecha inicial del recuento de ejercicios" title="Configurar fecha inicial del recuento" @click.stop="openTrainingDateDialog" /></th>
+            <th v-if="rowIndex === 0" :rowspan="headerLayout.depth" class="gradebook-training-heading" data-gradebook-root-target :title="`Ejercicios autoevaluados · ${trainingDateRangeLabel}`" :aria-label="`Ejercicios autoevaluados · ${trainingDateRangeLabel}`"><v-btn v-if="configurationMode" icon="mdi-calendar-range" size="x-small" variant="text" :color="trainingStartDate ? 'white' : undefined" aria-label="Configurar fecha inicial del recuento de ejercicios" title="Configurar fecha inicial del recuento" @click.stop="openTrainingDateDialog" /></th>
             <template v-if="visibleStructure.length">
               <th
                 v-for="cell in row"
@@ -1474,6 +1579,7 @@ defineExpose({
                 :rowspan="cell.rowspan || 1"
                 :title="cell.kind === 'item' ? undefined : cell.title"
                 :data-gradebook-node-id="cell.node?.id"
+                :data-gradebook-root-target="cell.kind === 'blank' ? '' : null"
                 :draggable="false"
                 class="gradebook-header-cell"
                 :class="[
@@ -1522,10 +1628,10 @@ defineExpose({
                 <span v-else-if="cell.kind === 'mean'" class="gradebook-header-label" @click.stop="openNodeEditDialog(cell.node)">{{ cell.label }}</span>
               </th>
             </template>
-            <th v-else-if="rowIndex === 0" :rowspan="headerLayout.depth" class="gradebook-no-columns">
+            <th v-else-if="rowIndex === 0" :rowspan="headerLayout.depth" class="gradebook-no-columns" data-gradebook-root-target>
               {{ configurationMode ? 'Añade un ítem de evaluación desde la barra superior' : 'Activa la configuración para añadir ítems de evaluación' }}
             </th>
-            <th v-if="rowIndex === 0 && visibleStructure.length" :rowspan="headerLayout.depth" class="gradebook-filler-heading" aria-hidden="true"></th>
+            <th v-if="rowIndex === 0 && visibleStructure.length" :rowspan="headerLayout.depth" class="gradebook-filler-heading" data-gradebook-root-target aria-hidden="true"></th>
           </tr>
         </thead>
         <tbody>
@@ -1714,12 +1820,17 @@ defineExpose({
           <v-text-field v-model="editNodeForm.nombre" label="Nombre completo" variant="outlined" density="compact" hide-details autofocus />
           <v-text-field v-model="editNodeForm.nombreCorto" label="Nombre corto" variant="outlined" density="compact" hide-details @keyup.enter="saveNodeEdit" />
           <v-text-field v-if="findNode(editNodeForm.id)?.node?.rubric" v-model="editNodeForm.programmingDate" type="date" label="Fecha de programación" variant="outlined" density="compact" hide-details />
+          <template v-if="findNode(editNodeForm.id)?.node?.rubric">
+            <v-btn variant="tonal" color="primary" prepend-icon="mdi-refresh" :loading="rubricReloadLoading" @click="reloadNodeRubric">Recargar rúbrica</v-btn>
+            <v-alert v-if="rubricReloadCandidate" type="success" variant="tonal" density="compact">Rúbrica actualizada. Pulsa «Guardar» y guarda después los cambios del cuaderno.</v-alert>
+            <v-alert v-if="rubricReloadError" type="warning" variant="tonal" density="compact">{{ rubricReloadError }}</v-alert>
+          </template>
           <v-switch v-if="findNode(editNodeForm.id)?.node?.type === 'item'" :model-value="Boolean(studentPublications[`result-${editNodeForm.id}`])" :loading="publicationSaving" :disabled="publicationSaving" label="Mostrar resultado al alumno" color="primary" hide-details @update:model-value="changeResultPublication(editNodeForm.id, $event)" />
         </v-card-text>
         <v-card-actions class="px-6 pb-5">
           <v-spacer />
           <v-btn variant="text" @click="editNodeDialog = false">Cancelar</v-btn>
-          <v-btn color="primary" variant="flat" :disabled="!editNodeForm.nombre.trim() || !editNodeForm.nombreCorto.trim()" @click="saveNodeEdit">Guardar</v-btn>
+          <v-btn color="primary" variant="flat" :disabled="rubricReloadLoading || !editNodeForm.nombre.trim() || !editNodeForm.nombreCorto.trim()" @click="saveNodeEdit">Guardar</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -1741,10 +1852,17 @@ defineExpose({
         <v-card-text class="gradebook-weight-form px-6 pb-2">
           <div v-for="node in weightDialogNodes" :key="node.id" class="gradebook-weight-row">
             <div class="gradebook-weight-label" :title="node.nombre">{{ node.nombreCorto || node.nombre }}</div>
-            <v-slider v-model="weightDialogWeights[node.id]" min="0" max="100" step="1" color="primary" hide-details thumb-label="always" />
+            <v-slider v-model="weightDialogWeights[node.id]" min="0" max="100" step="0.5" color="primary" hide-details thumb-label="always" :aria-label="'Peso de ' + (node.nombreCorto || node.nombre)" />
+            <v-text-field v-model.number="weightDialogWeights[node.id]" type="number" min="0" max="100" step="0.5" variant="outlined" density="compact" hide-details :aria-label="'Escribir peso de ' + (node.nombreCorto || node.nombre)" @blur="weightDialogWeights[node.id] = normalizedWeight(weightDialogWeights[node.id])" />
           </div>
           <div v-if="weightDialogMeanSettings" class="gradebook-mean-settings">
-            <v-select v-model="weightDialogMeanSettings.mode" :items="[{ title: 'Media con dos decimales', value: 'decimal' }, { title: 'Redondeo matemático', value: 'nearest' }, { title: 'Truncamiento', value: 'truncate' }, { title: 'Redondeo al alza', value: 'up' }]" label="Mostrar la media" variant="outlined" density="compact" hide-details />
+            <v-select v-model="weightDialogMeanSettings.mode" :items="[...meanRoundingOptions, { title: 'Redondeo condicional', value: 'conditional' }]" label="Mostrar la media" variant="outlined" density="compact" hide-details />
+            <div v-if="weightDialogMeanSettings.mode === 'conditional'" class="gradebook-conditional-settings">
+              <v-text-field v-model="weightDialogMeanSettings.threshold" type="number" inputmode="decimal" min="0" max="11" step="0.5" label="Nota límite" variant="outlined" density="compact" hide-details />
+              <v-select v-model="weightDialogMeanSettings.belowMode" :items="meanRoundingOptions" label="Por debajo de la nota límite" variant="outlined" density="compact" hide-details />
+              <v-select v-model="weightDialogMeanSettings.aboveMode" :items="meanRoundingOptions" label="A partir de la nota límite" variant="outlined" density="compact" hide-details />
+              <small>Se compara con la media antes de redondearla; la nota límite está incluida en «a partir de».</small>
+            </div>
             <v-checkbox v-if="weightDialogMeanSettings.mode !== 'decimal'" v-model="weightDialogMeanSettings.showBoth" label="Mostrar también la media con dos decimales" color="primary" density="compact" hide-details />
             <small>La opción cambia la presentación; las medias se calculan con los valores originales.</small>
           </div>
@@ -1852,6 +1970,7 @@ defineExpose({
             :exercises="documentAssessmentExercises"
             :selected-achievement-ids="activeDocumentAchievementIds"
             :feedback="activeDocumentAssessmentResult?.feedback || {}"
+            :alignment="documentAssessmentItem?.documentAssessment?.alignment || null"
             :title="''"
             selectable
             feedback-editable

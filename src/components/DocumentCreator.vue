@@ -123,7 +123,7 @@ const selectedTemplateKeys = ref([])
 const selectedPreviewTemplateKey = ref('')
 const lastDocumentPreviewKey = ref('')
 const fieldValues = reactive({})
-const documentAssessment = reactive({ evaluable: false, groupId: null, shortName: '', gradebookItemId: null })
+const documentAssessment = reactive({ evaluable: false, groupId: null, shortName: '', gradebookItemId: null, alignment: null })
 const documentCurriculum = ref(emptyCurriculum())
 const curriculumPickerKey = ref(0)
 const exerciseQuery = ref('')
@@ -224,7 +224,7 @@ const documentVariation = reactive(useDocumentVariation({
 const assessmentEditorDialog = ref(false)
 const assessmentEditorLoading = ref(false)
 const assessmentEditorSections = ref([])
-const assessmentEditorAiBusy = ref(false)
+const assessmentEditorAlignment = ref(null)
 const queueStructureCache = new WeakMap()
 const grayscaleLogoCache = new Map()
 const generatedSegmentArtifacts = new Map()
@@ -2269,6 +2269,7 @@ async function openAssessmentEditor() {
       return [id, { id, ...snapshot.data() }]
     })))
     ensureAssessmentSnapshots(loaded)
+    assessmentEditorAlignment.value = documentAssessment.alignment ? JSON.parse(JSON.stringify(documentAssessment.alignment)) : null
     assessmentEditorSections.value = assessmentPreviewExercises.value.flatMap((exercise, index) => {
       const item = selectedExercises.value[index]
       const metrics = queueMetrics(item)
@@ -2293,17 +2294,18 @@ async function openAssessmentEditor() {
   }
 }
 
-function applyAssessmentEdits(sections) {
+function applyAssessmentEdits(sections, alignment = assessmentEditorAlignment.value) {
   sections.forEach((section) => {
     const item = selectedExercises.value.find((candidate) => candidate.blockId === section.blockId)
     if (item?.snapshot?.assessment?.segments) item.snapshot.assessment.segments[section.segmentId] = section.achievements
   })
   exerciseQueue.value = [...exerciseQueue.value]
+  documentAssessment.alignment = alignment ? JSON.parse(JSON.stringify(alignment)) : null
   assessmentEditorDialog.value = false
 }
 
-async function saveAssessmentEdits(sections) {
-  applyAssessmentEdits(sections)
+async function saveAssessmentEdits({ sections, alignment }) {
+  applyAssessmentEdits(sections, alignment)
   await saveDocument()
 }
 
@@ -3141,6 +3143,7 @@ function resetDocumentAssessment() {
   documentAssessment.groupId = null
   documentAssessment.shortName = ''
   documentAssessment.gradebookItemId = null
+  documentAssessment.alignment = null
 }
 
 function resetWorkflow() {
@@ -3148,6 +3151,7 @@ function resetWorkflow() {
   Object.keys(segmentedQueueBlocks).forEach((key) => delete segmentedQueueBlocks[key])
   assessmentEditorDialog.value = false
   assessmentEditorSections.value = []
+  assessmentEditorAlignment.value = null
   activeDraftId.value = null
   if (documentVariation.state.visible) documentVariation.close()
   revokeSourceFiles()
@@ -3204,7 +3208,6 @@ function newDocumentWithContext(context) {
 }
 
 async function backToLibrary(options = {}) {
-  if (assessmentEditorAiBusy.value) return false
   if (assessmentEditorDialog.value && !options?.saved && !window.confirm('Hay cambios en el editor de la matriz sin aplicar. ¿Quieres salir y descartarlos?')) return false
   if (!options?.saved && !(await saveDraft())) return false
   resetWorkflow()
@@ -3459,7 +3462,6 @@ function setOptionalRequiredCount(value) {
 }
 
 function previousStep() {
-  if (assessmentEditorAiBusy.value) return
   if (currentStep.value > 1) currentStep.value -= 1
 }
 
@@ -3475,7 +3477,6 @@ async function nextStep() {
 }
 
 async function goToVisitedStep(step) {
-  if (assessmentEditorAiBusy.value) return
   if (step > maxVisitedStep.value || step === currentStep.value) return
   currentStep.value = step
   if (step === lastStep.value) {
@@ -3786,6 +3787,7 @@ function editDocument(documentData) {
   documentAssessment.groupId = storedAssessment.groupId || null
   documentAssessment.shortName = String(storedAssessment.shortName || '').trim()
   documentAssessment.gradebookItemId = storedAssessment.gradebookItemId || null
+  documentAssessment.alignment = storedAssessment.alignment ? JSON.parse(JSON.stringify(storedAssessment.alignment)) : null
   unifiedFields.value.filter((field) => field.type === 'date' || field.key === 'date').forEach((field) => {
     fieldValues[field.key] = dateInputValue(fieldValues[field.key])
   })
@@ -3934,6 +3936,7 @@ function documentAssessmentItem(documentId) {
     documentAssessment: {
       documentId,
       maxPoints: documentAssessmentPoints(),
+      ...(documentAssessment.alignment ? { alignment: JSON.parse(JSON.stringify(documentAssessment.alignment)) } : {}),
       exercises: selectedExercises.value
         .map((item, order) => ({
           exerciseId: item.exerciseId,
@@ -3946,7 +3949,7 @@ function documentAssessmentItem(documentId) {
 }
 
 async function saveDocument() {
-  if (currentStep.value !== lastStep.value || isSaving.value || assessmentEditorAiBusy.value) return
+  if (currentStep.value !== lastStep.value || isSaving.value) return
   if (assessmentEditorDialog.value) {
     const sections = normalizedAssessmentSections(assessmentEditorSections.value)
     if (!sections) {
@@ -4131,6 +4134,7 @@ async function saveDocument() {
         shortName: documentAssessment.evaluable ? documentAssessment.shortName.trim() : '',
         gradebookItemId: assessmentItem?.id || null,
         maxPoints: assessmentItem?.documentAssessment?.maxPoints || 0,
+        ...(documentAssessment.alignment ? { alignment: JSON.parse(JSON.stringify(documentAssessment.alignment)) } : {}),
       },
       bloques: exerciseQueue.value.map((item, order) => ({ ...item, order })),
       ejercicios: selectedExercises.value.map((item, order) => ({ ...item, order })),
@@ -4389,6 +4393,7 @@ defineExpose({
           <DocumentAssessmentMatrix
             v-else-if="isAssessmentPreviewSelected"
             :exercises="viewerAssessmentExercises"
+            :alignment="viewedDocument?.assessment?.alignment || null"
             subtitle="Resoluciones segmentadas y logros del documento"
           />
           <DocumentPdfPreview v-else :src="previewUrl" :title="documentCardTitle(viewedDocument || {})" />
@@ -4994,18 +4999,16 @@ defineExpose({
                 v-show="isAssessmentPreviewSelected"
                 :sections="assessmentEditorSections"
                 :subject-id="documentCurriculum.subjectId || selectedGroupOption?.subjectId || ''"
-                :course="documentCurriculum.course || selectedGroupOption?.course || ''"
-                :model="documentAiModel"
-                :models="aiModelOptions"
-                @update:model="documentAiModel = $event"
+                :alignment="assessmentEditorAlignment"
                 @update:sections="assessmentEditorSections = $event"
-                @busy-change="assessmentEditorAiBusy = $event; emit('busy-change', $event)"
+                @update:alignment="assessmentEditorAlignment = $event"
                 @save="saveAssessmentEdits"
                 @cancel="assessmentEditorDialog = false"
               />
               <DocumentAssessmentMatrix
                 v-if="isAssessmentPreviewSelected && !assessmentEditorDialog"
                 :exercises="assessmentPreviewExercises"
+                :alignment="documentAssessment.alignment"
                 subtitle="Resoluciones segmentadas y logros del documento"
                 :badge="documentAssessment.shortName"
               />
