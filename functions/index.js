@@ -28,7 +28,7 @@ import { curriculumPromptContext } from './curriculumContext.js'
 import { teacherStylePrompt } from './solutionStyle.js'
 import { cleanGenerationInstructions, documentGenerationInstructions, solutionGenerationInstruction } from './generationInstructions.js'
 import { variationStrategyFromAnalysis } from './variationStrategy.js'
-import { applyReferenceCriterionPoints, exerciseVariationMode, validReferenceCriteria, validateConceptVariation } from './exerciseVariationModes.js'
+import { allocateQuarterPoints, applyReferenceCriterionPoints, exerciseVariationMode, validReferenceCriteria, validateConceptVariation } from './exerciseVariationModes.js'
 import { achievementGranularityInstructions, criterionMathInstructions } from './achievementGranularity.js'
 import { generateExerciseRaster, prepareVisualVariation, regenerateTikzFigure, visualMessageContent, visualModelCatalog, visualVariationFormat } from './visualGeneration.js'
 import { graphicReferences, tikzFigures } from './exerciseVisualsShared.js'
@@ -1488,7 +1488,7 @@ export const generateExerciseVariation = onCall({
       ['apartados', /\\begin\s*\{apartados\}/g],
       ['apartadosc', /\\begin\s*\{apartadosc\}/g],
     ].map(([name, pattern]) => `${name}: ${countMatches(exerciseForGeneration, pattern)}`).join(', ')
-    const gradingReference = variationMode === 'original' && Array.isArray(request.data?.gradingReference)
+    const gradingReference = Array.isArray(request.data?.gradingReference)
       ? request.data.gradingReference.slice(0, 24).map((segment) => ({ label: String(segment?.label || '').slice(0, 100), criteria: (Array.isArray(segment?.criteria) ? segment.criteria : []).slice(0, 30).map((criterion) => ({ description: String(criterion?.description || '').slice(0, 1200), points: Number(criterion?.points) || 0 })) }))
       : []
     let experimentalStrategy = ''
@@ -1529,7 +1529,7 @@ export const generateExerciseVariation = onCall({
       `ETIQUETAS: ${tags.length ? tags.join(', ') : 'sin etiquetas'}`,
       conceptMode ? 'Crea libremente la estructura del ejercicio a partir de los contenidos seleccionados; no copies identificadores de apartados del original.' : `CONTRATO DE ESTRUCTURA: ${structureSummary}. Conserva exactamente esas cantidades cuando sean mayores que cero.`,
       conceptMode && `CURSO Y CONTENIDOS SELECCIONADOS: ${JSON.stringify({ course: request.data.curriculum.course || '', subjectId: request.data.curriculum.subjectId, conceptPaths: request.data.curriculum.conceptPaths.slice(0, 50) })}`,
-      gradingReference.length && `CRITERIOS DEL ORIGINAL (mantén las mismas habilidades evaluadas y puntuaciones, adaptando las referencias al nuevo enunciado):\n${JSON.stringify(gradingReference)}`,
+      gradingReference.length && `CRITERIOS DEL ORIGINAL (${conceptMode ? 'úsalos como referencia de las habilidades y del tipo de evaluación; adapta el desglose al nuevo ejercicio' : 'mantén las mismas habilidades evaluadas y puntuaciones, adaptando las referencias al nuevo enunciado'}):\n${JSON.stringify(gradingReference)}`,
       solutionRequirement,
       infoRequirement,
       experimentalStrategy,
@@ -1964,6 +1964,7 @@ export const suggestExerciseGradingCriteria = onCall({
   const cleanText = (value, maximum = 8_000) => typeof value === 'string' ? value.trim().slice(0, maximum) : ''
   const course = cleanText(request.data?.course, 80)
   const subjectId = cleanText(request.data?.subjectId, 120)
+  const gradingContext = (Array.isArray(request.data?.gradingContext) ? request.data.gradingContext : []).slice(0, 24).map((segment) => ({ label: cleanText(segment?.label, 120), criteria: (Array.isArray(segment?.criteria) ? segment.criteria : []).slice(0, 30).map((criterion) => ({ description: cleanText(criterion?.description, 1200), points: Number(criterion?.points) || 0 })) }))
 
   if ((Array.isArray(request.data?.segments) ? request.data.segments : []).some((segment) => Array.isArray(segment?.referenceCriteria) && segment.referenceCriteria.length > 30)) {
     throw new HttpsError('invalid-argument', 'Un apartado no puede tener más de 30 criterios de referencia.')
@@ -1985,6 +1986,7 @@ export const suggestExerciseGradingCriteria = onCall({
   if (!segments.length) {
     throw new HttpsError('invalid-argument', 'No hay ningún segmento evaluable con enunciado y puntuación.')
   }
+  if (segments.some((segment) => Math.abs(segment.points * 4 - Math.round(segment.points * 4)) > 1e-8)) throw new HttpsError('failed-precondition', 'La puntuación de cada apartado debe ser un múltiplo de 0,25 para generar sus criterios.')
   if (segments.some((segment) => segment.referenceCriteria.length && !validReferenceCriteria(segment.referenceCriteria, segment.points))) {
     throw new HttpsError('failed-precondition', 'Los criterios originales no suman la puntuación del apartado. Revísalos antes de usarlos como referencia.')
   }
@@ -2004,7 +2006,7 @@ export const suggestExerciseGradingCriteria = onCall({
         messages: [
           {
             role: 'system',
-            content: `Eres especialista en corrección analítica y diseño de ejercicios de Matemáticas. Descompón la puntuación de cada segmento en criterios de calificación observables, independientes y corregibles. No redactes niveles de desempeño, referencias legales ni criterios genéricos; describe exactamente qué debe demostrar el alumno en ese ejercicio. Usa el enunciado, la respuesta breve, la resolución, el curso y los contenidos como contexto, pero no premies dos veces la misma acción. Cuando un segmento incluya referenceCriteria, conserva exactamente su número, orden y puntuaciones; adapta cada descripción a los datos de la nueva variante sin cambiar la habilidad evaluada.
+          content: `Eres especialista en corrección analítica y diseño de ejercicios de Matemáticas. Descompón la puntuación de cada segmento en criterios de calificación observables, independientes y corregibles. No redactes niveles de desempeño, referencias legales ni criterios genéricos; describe exactamente qué debe demostrar el alumno en ese ejercicio. Usa el enunciado, la respuesta breve, la resolución, el curso y los contenidos como contexto, pero no premies dos veces la misma acción. Cuando un segmento incluya referenceCriteria, conserva exactamente su número y orden y adapta las descripciones a la variante sin cambiar la habilidad evaluada. Todas las puntuaciones de los criterios deben ser múltiplos positivos de 0,25 y sumar exactamente la puntuación del segmento. No generes más criterios que cuartos de punto disponibles. Si las puntuaciones de referencia no son múltiplos de 0,25 se ajustarán proporcionalmente.
 
 ${achievementGranularityInstructions(course)}
 
@@ -2021,6 +2023,7 @@ Antes de devolver la respuesta, revisa que ninguna descripción contenga varias 
               subjectTitle: cleanText(request.data?.subjectTitle, 200),
                 curriculum: curriculumPromptContext(request.data?.curriculum),
                 completeLatex: cleanText(request.data?.latex, 60_000),
+                originalGradingCriteria: gradingContext,
               },
               segments,
             }),
@@ -2068,23 +2071,8 @@ Antes de devolver la respuesta, revisa que ninguna descripción contenga varias 
         normalizedSegments.push({ segmentId: segment.id, gradingCriteria })
         continue
       }
-      const rawTotal = gradingCriteria.reduce((total, criterion) => total + criterion.points, 0)
-      if (rawTotal <= 0) gradingCriteria = gradingCriteria.map((criterion) => ({ ...criterion, points: 1 }))
-      const weightTotal = gradingCriteria.reduce((total, criterion) => total + criterion.points, 0)
-      let assignedCents = 0
-      const targetCents = Math.round(segment.points * 100)
-      gradingCriteria = gradingCriteria.map((criterion, index) => {
-        const cents = index === gradingCriteria.length - 1
-          ? targetCents - assignedCents
-          : Math.max(0, Math.round((criterion.points / weightTotal) * targetCents))
-        assignedCents += cents
-        return { ...criterion, points: Math.max(0, cents) / 100 }
-      }).filter((criterion) => criterion.points > 0)
-      if (!gradingCriteria.length) continue
-      const normalizedTotal = gradingCriteria.reduce((total, criterion) => total + Math.round(criterion.points * 100), 0)
-      if (normalizedTotal !== targetCents) {
-        gradingCriteria.at(-1).points = Math.max(0, Math.round((gradingCriteria.at(-1).points * 100) + targetCents - normalizedTotal) / 100)
-      }
+      gradingCriteria = allocateQuarterPoints(gradingCriteria, segment.points)
+      if (!gradingCriteria) throw new HttpsError('failed-precondition', `La IA ha propuesto demasiados criterios para ${segment.label}; no puede darse al menos 0,25 puntos a cada uno. Vuelve a intentarlo.`)
       normalizedSegments.push({ segmentId: segment.id, gradingCriteria })
     }
 

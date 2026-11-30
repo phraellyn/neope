@@ -211,7 +211,7 @@ export function ensureShortAnswerTikzCompatibility(source) {
   const body = executable.slice(begin.index + begin[0].length)
   if (/\\neopeReadLsol\b/.test(preamble) || !/\\g@addto@macro/.test(preamble)) return code
   if (!/\\def\s*\\sol\s*#1/.test(preamble) || !/\\def\s*\\lsol\s*#1/.test(preamble)) return code
-  if (!/\\(?:sol|lsol|esol|csol)\s*\{/.test(body) || !/\\(?:tikz\b|begin\s*\{tikzpicture\})/.test(body) || !/(?:->|<-|>=|<=)/.test(body)) return code
+  if (!/\\(?:sol|lsol|esol|csol|solp)\s*\{/.test(body) || !/\\(?:tikz\b|begin\s*\{tikzpicture\})/.test(body) || !/(?:->|<-|>=|<=)/.test(body)) return code
   const fix = String.raw`\ifdefined\shorthandoff
 \let\neopeOriginalSol\sol
 \def\sol{\begingroup\shorthandoff{<>}\neopeReadSol}

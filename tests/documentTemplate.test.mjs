@@ -49,6 +49,22 @@ assert.equal(ensureShortAnswerTikzCompatibility(legacyArrows.replaceAll('\\g@add
 
 const internal = { archivo: 'ejercicio.tex', codigo: readFileSync(new URL('../ejercicio.tex', import.meta.url), 'utf8') }
 const standardCollection = readFileSync(new URL('../templates/ejercicios.tex', import.meta.url), 'utf8')
+const codeCollection = readFileSync(new URL('../templates/ejercicios-codigo.tex', import.meta.url), 'utf8')
+for (const [label, collection] of [['Ejercicios', standardCollection], ['Ejercicios - Código', codeCollection]]) {
+  const libraries = [...collection.matchAll(/\\usetikzlibrary\{([^}]+)\}/g)].flatMap((match) => match[1].split(',').map((item) => item.trim()))
+  for (const library of ['3d', 'babel', 'positioning', 'arrows', 'arrows.meta', 'shapes', 'shapes.geometric', 'calc', 'decorations.text']) {
+    assert.ok(libraries.includes(library), `${label} debe cargar ${library}`)
+  }
+  assert.match(collection, /\\ifdefined\\solp\\else/)
+  assert.match(collection, /\\def\\solp\{\\begingroup\\shorthandoff\{<>\}/)
+  assert.match(collection, /\\addtocounter\{apartado\}\{1\}\\sol\{#1\}/)
+  assert.match(collection, /\\newcommand\{\\logo\}\[5\]/, `${label} utiliza los datos del centro`)
+  assert.match(collection, /#5 \/ \\fi #4 \/ #1/, `${label} presenta centro, nivel y asignatura`)
+  assert.match(collection, /\\sffamily\\large\\bfseries #2/, `${label} presenta el título en negrita`)
+  assert.match(collection, /\\node\[inner sep=0pt\] \(neopelogo\)/, `${label} usa el logo sin borde`)
+  assert.match(collection, /\(\[yshift=0\.16cm\]neopelogo\.east\) -- \(17\.5,0\.16\)/, `${label} une la línea al borde del logo`)
+  assert.doesNotMatch(collection, /\\draw\[line width=0\.4pt\] \(-0\.8,-0\.8\) rectangle/, `${label} no enmarca el logo`)
+}
 assert.match(standardCollection, /at \(0\.95,-0\.27\) \{\\sffamily\\large\\bfseries #2\}/, 'La segunda línea contiene el título sin repetir el nivel')
 const oldCollection = { archivo: 'ejercicios.tex', codigo: String.raw`% neope:document {"version":2,"content":"exercises"}
 \newcommand{\logo}[4]{

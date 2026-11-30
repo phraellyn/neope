@@ -3544,7 +3544,7 @@ async function addExerciseVariation(experimental = false) {
   const gradingReference = sourceSegments.map((segment, index) => ({ label: sourceStructure.apartados?.length ? `Apartado ${String.fromCharCode(97 + index)}` : 'Ejercicio', criteria: (segment.gradingCriteria || []).map(({ description, points }) => ({ description, points })) }))
   const model = selectedAiModel.value
   const imageOutput = exerciseVisuals.imageModels.length ? 'raster' : 'tikz'
-  const cacheKey = JSON.stringify([editor.id, original, model, experimental === true, exerciseVisuals.form.imageMode, imageOutput, exerciseVisuals.form.exerciseInstructions.trim()])
+  const cacheKey = JSON.stringify([editor.id, original, gradingReference, sourceConceptIds, model, experimental === true, exerciseVisuals.form.imageMode, imageOutput, exerciseVisuals.form.exerciseInstructions.trim()])
   isGeneratingVariation.value = true
   const startedAt = Date.now()
   let progressPhase = 'Preparando referencia visual'
@@ -3563,7 +3563,7 @@ async function addExerciseVariation(experimental = false) {
         enunciado: original, tags: editor.tags, variaciones: editor.variaciones.map((variation) => variation.enunciado),
         model, experimental: experimental === true, variationMode: experimental ? 'concepts' : 'original', curriculum: variationCurriculum(),
         styleConceptIds: exerciseStyleConceptIds(),
-        gradingReference: experimental ? [] : gradingReference,
+        gradingReference,
         instructions: exerciseVisuals.form.exerciseInstructions,
         visualGeneration: true, imageMode: exerciseVisuals.form.imageMode,
         imageOutput,
@@ -3587,11 +3587,6 @@ async function addExerciseVariation(experimental = false) {
       variation.structure = mergeExerciseStructure(parseExerciseLatex(variation.enunciado), variation.structure)
     }
     if (exerciseEditor.value !== editor) throw new Error('El ejercicio ha cambiado. Vuelve a abrir la generación sobre el ejercicio actual.')
-    editor.variaciones.push(variation)
-    generatedFile = null
-    pendingVisualVariant.value = null
-    exerciseVisuals.generationDialog = false
-    selectExerciseVersion(editor.variaciones.length)
     const originalStructure = sourceStructure
     let structure = parseExerciseLatex(variation.enunciado)
     if (!experimental) {
@@ -3610,14 +3605,14 @@ async function addExerciseVariation(experimental = false) {
       const response = await httpsCallable(functions, 'generateExerciseSolution', { timeout: 120000 })({ enunciado: variation.enunciado, model, curriculum: exerciseAiCurriculum(), styleConceptIds: exerciseStyleConceptIds() })
       const solved = removeBlankLinesInsideAligned(response.data?.enunciado?.trim() || '')
       const issues = validateExerciseSolutionSource(normalizeDisplayMathDelimiters(variation.enunciado), normalizeDisplayMathDelimiters(solved))
-      if (!solved || issues.length) throw new Error(`La variante se ha creado, pero falta revisar su solución. ${issues[0] || ''}`)
+      if (!solved || issues.length) throw new Error(`No se ha podido completar la solución de la variante. ${issues[0] || ''}`)
       variation.enunciado = solved
       structure = mergeExerciseStructure(parseExerciseLatex(solved), variation.structure)
       variation.structure = structure
     }
     variation.solucionIA = true
     let segments = structure.apartados.length ? structure.apartados : [structure]
-    if (segments.some((part) => !part.solucion?.trim())) throw new Error('La variante se ha creado, pero falta la solución de algún apartado.')
+    if (segments.some((part) => !part.solucion?.trim())) throw new Error('Falta la solución de algún apartado de la variante.')
     if ((experimental || segments.some((part) => !part.contenidos?.length)) && editor.curriculum.subjectId) {
       progressPhase = 'Asignando contenidos'
       updateProgressText()
@@ -3633,19 +3628,41 @@ async function addExerciseVariation(experimental = false) {
     if (experimental) {
       const covered = exerciseConceptClosure(segments.flatMap((part) => part.contenidos || []))
       const missing = terminalConceptIds(sourceConceptIds).filter((id) => !covered.has(id))
-      if (missing.length) throw new Error('La variante se ha creado, pero no se han podido vincular todos los conceptos originales. Revisa sus contenidos antes de publicarla.')
+      if (missing.length) throw new Error('No se han podido vincular todos los conceptos originales a la variante.')
     }
     const eligible = segments.map((part, index) => ({ id: structure.apartados.length ? part.id : 'exercise', label: structure.apartados.length ? `Apartado ${String.fromCharCode(97 + index)}` : 'Ejercicio', points: Number(part.puntuacion) || 0, statement: part.enunciado || '', answer: part.respuesta || '', workedSolution: part.solucion || '', contentIds: part.contenidos || [], ...(!experimental && gradingReference[index]?.criteria?.length ? { referenceCriteria: gradingReference[index].criteria } : {}) }))
-    if (eligible.some((part) => !part.points || !part.statement.trim())) throw new Error('La variante se ha creado, pero hay que asignar puntuaciones y revisar sus apartados antes de generar los criterios.')
+    if (eligible.some((part) => !part.points || !part.statement.trim())) throw new Error('La variante necesita enunciados y puntuaciones en todos sus apartados antes de generar los criterios.')
     progressPhase = 'Preparando criterios de calificación'
     updateProgressText()
-    const grading = await httpsCallable(functions, 'suggestExerciseGradingCriteria', { timeout: 120000 })({ model, course: editor.curriculum.course, subjectId: editor.curriculum.subjectId, subjectTitle: mathSubjectsById.get(editor.curriculum.subjectId)?.title || '', curriculum: exerciseAiCurriculum(), latex: variation.enunciado, segments: eligible })
-    const criteria = new Map((grading.data?.segments || []).map((item) => [item.segmentId, item.gradingCriteria]))
+    const gradingRequest = { model, course: editor.curriculum.course, subjectId: editor.curriculum.subjectId, subjectTitle: mathSubjectsById.get(editor.curriculum.subjectId)?.title || '', curriculum: exerciseAiCurriculum(), latex: variation.enunciado, gradingContext: gradingReference, segments: eligible }
+    let criteria = new Map()
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const grading = await httpsCallable(functions, 'suggestExerciseGradingCriteria', { timeout: 120000 })(gradingRequest)
+        criteria = new Map((grading.data?.segments || []).map((item) => [item.segmentId, item.gradingCriteria]))
+        if (eligible.some((segment) => {
+          const items = criteria.get(segment.id)
+          return !Array.isArray(items) || !items.length || items.some((item) => !String(item?.description || '').trim() || !(Number(item.points) > 0) || Math.abs(Number(item.points) * 4 - Math.round(Number(item.points) * 4)) > 1e-8)
+            || Math.abs(items.reduce((sum, item) => sum + Number(item.points), 0) - segment.points) > 1e-8
+        })) throw new Error('La IA no ha devuelto criterios completos y puntuados en cuartos para todos los apartados.')
+        break
+      } catch (error) {
+        if (attempt || (error?.code && !['functions/internal', 'functions/failed-precondition'].includes(error.code))) throw error
+        progressPhase = 'Reintentando los criterios de calificación'
+        updateProgressText()
+      }
+    }
     segments.forEach((part, index) => { part.gradingCriteria = criteria.get(eligible[index].id) || [] })
     variation.structure = aggregateExerciseStructure(structure)
     variation.enunciado = buildExerciseLatex(variation.structure, { preserveApartadosEnvironment: true })
-    if (segments.some((part) => !part.gradingCriteria.length)) throw new Error('La variante se ha creado, pero faltan criterios de calificación en algún apartado.')
-    if (segments.some((part) => !part.contenidos?.length)) throw new Error('La variante se ha creado, pero faltan contenidos en algún apartado. Asígnalos antes de publicarla.')
+    if (segments.some((part) => !part.gradingCriteria.length)) throw new Error('Faltan criterios de calificación en algún apartado de la variante.')
+    if (segments.some((part) => !part.contenidos?.length)) throw new Error('Faltan contenidos en algún apartado de la variante.')
+    if (exerciseEditor.value !== editor) throw new Error('El ejercicio ha cambiado. Vuelve a abrir la generación sobre el ejercicio actual.')
+    editor.variaciones.push(variation)
+    generatedFile = null
+    pendingVisualVariant.value = null
+    exerciseVisuals.generationDialog = false
+    selectExerciseVersion(editor.variaciones.length)
     mountLatexEditor()
     progressPhase = 'Compilando la previsualización'
     updateProgressText()

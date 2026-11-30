@@ -2055,7 +2055,7 @@ function statementCode(code = '') {
     .replace(/\\begin\s*\{solucion\}[\s\S]*?\\end\s*\{solucion\}/g, '\n')
     .replace(/\\begin\s*\{ejercicios\}/g, '')
     .replace(/\\end\s*\{ejercicios\}/g, '')
-  result = stripBalancedCommands(result, ['sol', 'lsol', 'esol'])
+  result = stripBalancedCommands(result, ['sol', 'lsol', 'esol', 'solp'])
   result = result.replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n').trim()
   return /\\ej\b/.test(result) ? result : `\\ej ${result}`
 }
@@ -2140,9 +2140,9 @@ function directSourceCodeForTemplate(code, template) {
   if (!templateDefinesEnvironment(template, 'solucion') || (exerciseOptions && !templateOption(template, 'includeSolutions', false))) {
     result = result.replace(/\\begin\s*\{solucion\}[\s\S]*?\\end\s*\{solucion\}/g, '\n')
   }
-  const availableAnswerCommands = ['lsol', 'sol', 'esol', 'csol']
+  const availableAnswerCommands = ['lsol', 'sol', 'esol', 'csol', 'solp']
     .filter((command) => templateDefinesCommand(template, command))
-  const unavailableAnswerCommands = ['lsol', 'sol', 'esol', 'csol']
+  const unavailableAnswerCommands = ['lsol', 'sol', 'esol', 'csol', 'solp']
     .filter((command) => !availableAnswerCommands.includes(command) || (exerciseOptions && !templateOption(template, 'includeAnswers', false)))
   if (unavailableAnswerCommands.length) result = stripBalancedCommands(result, unavailableAnswerCommands)
   if (exerciseOptions && !infoEnabledForTemplate(template)) result = stripBalancedCommands(result, ['info'])
@@ -3050,6 +3050,7 @@ function formatDocumentDate(value) {
 function documentFieldValue(field, template = null) {
   const value = fieldValueFor(field, template)
   if (field.type === 'checkbox') return ''
+  if (field.type === 'level' && /^(?:ejercicios|ejercicios-codigo)\.tex$/i.test(String(template?.archivo || ''))) return matchCourse(value) || String(value ?? '').trim()
   return field.type === 'date' || field.key === 'date' ? formatDocumentDate(value) : String(value ?? '').trim()
 }
 
@@ -3465,12 +3466,24 @@ function previousStep() {
   if (currentStep.value > 1) currentStep.value -= 1
 }
 
+function prepareGeneratedDocument() {
+  if (!documentCodeNeedsRegeneration.value && documentCode.value.trim()) return
+  if (contentWorkspaceMode.value === 'latex') {
+    // La previsualización del editor usa la plantilla actual y el código de
+    // entrada; no reutilices un código final de un borrador anterior.
+    selectedTemplates.value.forEach((template) => {
+      finalCodes[template.key] = generatedCodeForTemplate(template)
+    })
+  }
+  documentCode.value = finalCodes[selectedTemplateKey.value] ?? generatedCode()
+}
+
 async function nextStep() {
   if (!canContinue.value || currentStep.value >= lastStep.value) return
   currentStep.value += 1
   maxVisitedStep.value = Math.max(maxVisitedStep.value, currentStep.value)
   if (currentStep.value === lastStep.value) {
-    if (documentCodeNeedsRegeneration.value || !documentCode.value.trim()) documentCode.value = generatedCode()
+    prepareGeneratedDocument()
     documentCodeNeedsRegeneration.value = false
     await compileDocument()
   }
@@ -3480,7 +3493,7 @@ async function goToVisitedStep(step) {
   if (step > maxVisitedStep.value || step === currentStep.value) return
   currentStep.value = step
   if (step === lastStep.value) {
-    if (documentCodeNeedsRegeneration.value || !documentCode.value.trim()) documentCode.value = generatedCode()
+    prepareGeneratedDocument()
     documentCodeNeedsRegeneration.value = false
     await compileDocument()
   }
@@ -3611,6 +3624,11 @@ async function compileCurrentSourceLatex() {
   // Esta ruta es deliberadamente independiente de la generación con IA: usa
   // exactamente el borrador visible y se limita a adaptarlo a cada plantilla.
   await compileDocument(true, { directSourceCode: code })
+  if (selectedTemplates.value.some((template) => {
+    const preview = previewDocuments.value.find((entry) => entry.templateKey === template.key)
+    return preview && preview.code === generatedCodeForTemplate(template, { directSourceCode: code })
+      && finalCodes[template.key] !== preview.code
+  })) documentCodeNeedsRegeneration.value = true
 }
 
 function selectPreviewTemplate(templateKey) {

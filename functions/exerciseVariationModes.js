@@ -31,5 +31,25 @@ export function validReferenceCriteria(criteria, totalPoints) {
 
 export function applyReferenceCriterionPoints(generated, reference) {
   if (!Array.isArray(generated) || generated.length !== reference.length) return null
-  return generated.map((criterion, index) => ({ ...criterion, points: reference[index].points }))
+  if (reference.every((criterion) => Number(criterion.points) > 0 && Math.abs(Number(criterion.points) * 4 - Math.round(Number(criterion.points) * 4)) < 1e-8)) {
+    return generated.map((criterion, index) => ({ ...criterion, points: Number(reference[index].points) }))
+  }
+  return allocateQuarterPoints(generated.map((criterion, index) => ({ ...criterion, points: Number(reference[index].points) })), reference.reduce((sum, criterion) => sum + Number(criterion.points), 0))
+}
+
+export function allocateQuarterPoints(criteria, totalPoints) {
+  const units = Math.round(Number(totalPoints) * 4)
+  if (!Array.isArray(criteria) || !criteria.length || !Number.isFinite(units) || units < criteria.length || Math.abs(units / 4 - Number(totalPoints)) > 1e-8) return null
+  const weights = criteria.map((criterion) => Math.max(0, Number(criterion.points) || 0))
+  const normalized = weights.some((weight) => weight > 0) ? weights : weights.map(() => 1)
+  // Primero se garantiza un cuarto de punto a cada logro; el resto se
+  // reparte proporcionalmente, con desempate estable por orden original.
+  const remaining = units - criteria.length
+  const sum = normalized.reduce((total, weight) => total + weight, 0)
+  const quotas = normalized.map((weight) => remaining * weight / sum)
+  const portions = quotas.map((quota) => Math.floor(quota))
+  let rest = remaining - portions.reduce((total, portion) => total + portion, 0)
+  const order = quotas.map((quota, index) => ({ index, fraction: quota - portions[index] })).sort((a, b) => b.fraction - a.fraction || a.index - b.index)
+  for (const { index } of order) { if (rest <= 0) break; portions[index]++; rest-- }
+  return criteria.map((criterion, index) => ({ ...criterion, points: (portions[index] + 1) / 4 }))
 }

@@ -50,6 +50,9 @@ try {
 %%% final: \end{document}` })
   const props = { templates: [makeTemplate('a', 'Asignatura'), makeTemplate('b', 'Materia'), { id: 'internal', archivo: 'ejercicio.tex', codigo: '\\documentclass{article}' }], exercises: [], conceptNodes: [], subjectSelections: {}, exerciseCounts: {}, teacherProfile: { centros: [] }, groups: [], compilerBaseUrl: '/compiler-api/v1', aiModel: 'test', aiModelOptions: [], libraryQuery: '', hasMoreExercises: false, loadingMoreExercises: false }
   const state = component.setup(props, { expose() {}, emit() {} })
+  state.fieldValues.level = '1ºESO B'
+  assert.equal(state.documentFieldValue({ key: 'level', type: 'level' }, { archivo: 'ejercicios.tex' }), '1ºESO')
+  assert.equal(state.documentFieldValue({ key: 'level', type: 'level' }, { archivo: 'ejercicios-codigo.tex' }), '1ºESO')
   const sheetTemplate = { id: 'sheet', archivo: 'hoja-examen-blanco.tex', nombre: 'Hoja de examen - Blanca', codigo: readFileSync(resolve('templates/hoja-examen-blanco.tex'), 'utf8') }
   const sheet = component.setup({ ...props, templates: [sheetTemplate], teacherProfile: { centros: [{ centro: 'IES África', curso: '2026-2027' }] } }, { expose() {}, emit() {} })
   const utilityEntry = await sheet.utilityPdf(sheet.utilitySheets[2])
@@ -84,6 +87,33 @@ try {
   assert.equal(free.editablePartsForTemplate(freeCode, free.selectedTemplates.value[0]).content, freeCode, 'El editor final permite editar también el preámbulo')
   await free.compileCurrentSourceLatex()
   assert.ok(requests.some((request) => request.url.endsWith('/preambles') && request.body.content?.includes('\\newcommand{\\mimarca}')), 'El preámbulo personalizado llega al compilador')
+  free.finalCodes.free = freeCode.replace('Mi preámbulo', 'Versión antigua')
+  free.documentCode.value = free.finalCodes.free
+  free.documentCodeNeedsRegeneration.value = false
+  free.currentStep.value = 2
+  await free.compileCurrentSourceLatex()
+  assert.equal(free.documentCodeNeedsRegeneration.value, true, 'La vista previa reconoce que el código final guardado está desactualizado')
+  await free.nextStep()
+  assert.equal(free.finalCodes.free, freeCode, 'Al avanzar se utiliza el mismo código que en la vista previa')
+  assert.equal(free.previewDocuments.value[0].code, freeCode, 'El resultado final conserva el preámbulo que se acaba de previsualizar')
+  const codeSheetTemplate = { id: 'exercise-code', archivo: 'ejercicios-codigo.tex', nombre: 'Ejercicios - Código', codigo: readFileSync(resolve('templates/ejercicios-codigo.tex'), 'utf8') }
+  const codeSheet = component.setup({ ...props, templates: [codeSheetTemplate] }, { expose() {}, emit() {} })
+  codeSheet.newDocument()
+  codeSheet.selectTemplate(codeSheet.documentTemplates.value[0])
+  codeSheet.fieldValues.subject = 'Matemáticas'
+  codeSheet.fieldValues.level = '1ºESO'
+  codeSheet.fieldValues.title = 'Fracciones'
+  codeSheet.fieldValues.center = 'IES África'
+  codeSheet.updateSourceLatex(String.raw`\begin{ejercicios}\ej Ejemplo.\end{ejercicios}`)
+  codeSheet.currentStep.value = 2
+  const freshCode = codeSheet.generatedCodeForTemplate(codeSheet.selectedTemplates.value[0])
+  codeSheet.finalCodes['exercise-code'] = freshCode.replace('\\draw[line width=0.4pt] ([yshift=0.16cm]neopelogo.east)', '\\draw (0.8,0.2)')
+  codeSheet.documentCode.value = codeSheet.finalCodes['exercise-code']
+  codeSheet.documentCodeNeedsRegeneration.value = false
+  await codeSheet.compileCurrentSourceLatex()
+  await codeSheet.nextStep()
+  assert.equal(codeSheet.finalCodes['exercise-code'], freshCode, 'La plantilla de ejercicios con código conserva la cabecera actual al avanzar')
+  assert.equal(codeSheet.previewDocuments.value[0].code, freshCode)
   const card = { campos: { level: '2º ESO', course: '2º ESO B', title: 'Funciones', date: '2026-11-04' }, plantillas: [{ nombre: 'Examen' }, { nombre: 'Resuelto' }], pdfs: [{ url: 'document.pdf' }] }
   assert.equal(state.documentCardGroup(card), '2º ESO B')
   assert.equal(state.documentCardTitle(card), 'Funciones')

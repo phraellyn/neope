@@ -50,6 +50,7 @@
 \usepackage{pgfplots}
 \usetikzlibrary{3d,babel,positioning,arrows,shapes,calc}
 \usetikzlibrary{arrows.meta,shapes.geometric}
+\usetikzlibrary{decorations.text}
 % Compatibilidad con gráficos que usan padding en las respuestas breves.
 \tikzset{padding/.style={inner sep=#1}}
 \usepackage{multirow,array}
@@ -223,10 +224,9 @@
   \setcounter{apartado}{0}%
   \vspace{2mm}%
   \tikz{%
-    \draw[line width=0.4pt] (-0.8,-0.8) rectangle (0.8,0.8);
-    \node[inner sep=0pt] at (0,0) {\IfFileExists{logo.png}{\includegraphics[width=1.45cm,height=1.45cm,keepaspectratio]{logo.png}}{\phantom{\rule{1.45cm}{1.45cm}}}};
-    \node[anchor=west,inner sep=0pt,text width=16.4cm] at (0.95,0.48) {\sffamily\large\if\relax\detokenize{#5}\relax\else #5 / \fi #4 / #1};
-    \draw[line width=0.4pt] (0.95,0.2) -- (17.5,0.2);
+    \node[inner sep=0pt] (neopelogo) at (0,0) {\IfFileExists{logo.png}{\includegraphics[width=1.6cm,height=1.6cm,keepaspectratio]{logo.png}}{\phantom{\rule{1.6cm}{1.6cm}}}};
+    \node[anchor=west,inner sep=0pt,text width=16.4cm] at (0.95,0.46) {\sffamily\normalsize\if\relax\detokenize{#5}\relax\else #5 / \fi #4 / #1};
+    \draw[line width=0.4pt] ([yshift=0.16cm]neopelogo.east) -- (17.5,0.16);
     \node[anchor=west,inner sep=0pt,text width=16.4cm] at (0.95,-0.27) {\sffamily\large\bfseries #2};
   }%
   \normalsize
@@ -508,6 +508,16 @@
 \let\neopeOriginalEsol\esol
 \def\esol{\begingroup\shorthandoff{<>}\neopeReadEsol}
 \long\def\neopeReadEsol#1{\neopeOriginalEsol{#1}\endgroup}
+\fi
+
+% Compatibilidad con respuestas por apartados mediante solp.
+\ifdefined\solp\else
+\ifdefined\shorthandoff
+\def\solp{\begingroup\shorthandoff{<>}\neopeReadSolp}
+\long\def\neopeReadSolp#1{\addtocounter{apartado}{1}\sol{#1}\endgroup}
+\else
+\long\def\solp#1{\addtocounter{apartado}{1}\sol{#1}}
+\fi
 \fi
 
 \def\talque{\ |\ }
