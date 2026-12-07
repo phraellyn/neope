@@ -161,11 +161,11 @@ export function useExerciseImages({ exercise, selectedVersion, model, teacherRea
     candidate.value = null
   }
 
-  async function prepareVariationImage(plan, version, references) {
+  async function prepareVariationImage(plan, version, references, instructions = '') {
     if (!plan?.needed) return null
     const response = await httpsCallable(functions, 'generateExerciseImage', { timeout: 245000 })({
       imageModel: form.imageModel, enunciado: version.enunciado, imagePrompt: plan.prompt,
-      instructions: form.instructions,
+      instructions,
       referenceImages: selectedImageModel.value?.imageReferences ? references : [],
     })
     return generatedImageFile(response.data, { latexName: `imagen${nextImageNumber()}`, variantId: version.id })

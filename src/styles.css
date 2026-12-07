@@ -450,6 +450,7 @@ body { margin: 0; background: #f8f9fe; }
 .exercise-editor-competencies { height: 100%; }
 .exercise-content-toolbar-label { max-width: 40%; overflow: hidden; margin-right: 10px; color: #315981; font-size: .66rem; font-weight: 750; text-overflow: ellipsis; white-space: nowrap; }
 .exercise-editor-files { display: flex; flex-direction: column; overflow: auto; padding: 16px; }
+.exercise-editor-files-dragging { outline: 2px dashed #386bb2; outline-offset: -6px; background: #eaf2ff; }
 .exercise-files-actions { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 4px 2px 16px; }
 .exercise-files-actions > div { display: grid; gap: 3px; color: #19375f; }
 .exercise-files-actions .exercise-files-action-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }

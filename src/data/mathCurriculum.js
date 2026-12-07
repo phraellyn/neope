@@ -47,7 +47,9 @@ export function normalizeHierarchySelection(nodes, selectedIds) {
   const normalizedIds = new Set()
   selectedIds.forEach((selectedId) => {
     let currentId = nodesById.has(selectedId) ? selectedId : null
-    while (currentId) {
+    const visited = new Set()
+    while (currentId && !visited.has(currentId)) {
+      visited.add(currentId)
       normalizedIds.add(currentId)
       currentId = nodesById.get(currentId)?.parentId || null
     }

@@ -75,6 +75,8 @@ import { useExerciseImages } from './composables/useExerciseImages'
 import { archivedImage, exerciseImageAssets, graphicReferences, imageAssetsSignature, imageGenerationMetadata, modelCapabilitiesOption, referencedImageFiles, replaceGraphicReference, revokePendingImage, versionImageFiles } from './utils/exerciseImages'
 import { validateExerciseSolutionSource } from '../functions/exerciseSolutionSource.js'
 import { trainingReadiness } from '../functions/studentTrainingLogic.js'
+import { exerciseReadinessSummary } from './utils/exerciseReadinessSummary'
+import { mergeGeneratedExercise } from './utils/mergeGeneratedExercise'
 import { hasPublishedExerciseVersion, matchesExerciseStatusFilters } from './utils/exerciseSearchFilters'
 import ExerciseStatusFilters from './components/ExerciseStatusFilters.vue'
 import { mergeExercisePage, nextExerciseResultTarget, putExerciseFirst, shouldLoadNextExercisePage } from './utils/exerciseListUpdates'
@@ -224,6 +226,7 @@ const exerciseGradingTarget = ref(null)
 const exerciseAttachmentInput = ref(null)
 const exerciseSourceInput = ref(null)
 const isUploadingExerciseFiles = ref(false)
+const exerciseFilesDragging = ref(false)
 const exerciseSourceDialog = ref(false)
 const isGeneratingExerciseFromFiles = ref(false)
 const exerciseSourceOptions = reactive({
@@ -936,6 +939,7 @@ function emptyExercise() {
     revision: 0,
     enunciado: '',
     tags: [],
+    aiInstructions: '',
     curriculum: emptyCurriculum(),
     archivos: [],
     pdf: emptyPdfPair(),
@@ -1286,16 +1290,19 @@ function searchExercisePublished(exercise) {
 
 const trainingPublicationBusy = reactive({})
 const exerciseReadinessCache = new WeakMap()
-function searchExerciseReadiness(exercise) {
-  const index = searchExerciseVersionIndex(exercise)
-  const version = searchExerciseVersion(exercise)
+function searchExerciseReadiness(exercise, index = searchExerciseVersionIndex(exercise)) {
+  const version = exerciseVersion(exercise, index) || exercise
   const source = version?._trainingSource || version
   if (!source || typeof source !== 'object') return trainingReadiness({}, { exerciseId: exercise.id, bucketName: storage.app.options.storageBucket, variant: index > 0 })
   const cached = exerciseReadinessCache.get(source)
   if (cached?.exerciseId === exercise.id && cached.variant === (index > 0)) return cached.result
-  const result = trainingReadiness(source, { exerciseId: exercise.id, bucketName: storage.app.options.storageBucket, variant: index > 0 })
+  const readiness = trainingReadiness(source, { exerciseId: exercise.id, bucketName: storage.app.options.storageBucket, variant: index > 0 })
+  const result = { ...readiness, missing: exerciseReadinessSummary(source, readiness) }
   exerciseReadinessCache.set(source, { exerciseId: exercise.id, variant: index > 0, result })
   return result
+}
+function searchExerciseVersionReadiness(exercise) {
+  return Array.from({ length: (exercise?.variaciones?.length || 0) + 1 }, (_, index) => searchExerciseReadiness(exercise, index))
 }
 async function toggleStudentTrainingPublication(exercise, requestedVersion = null) {
   if (!exercise?.id || trainingPublicationBusy[exercise.id]) return
@@ -3030,7 +3037,7 @@ function openExerciseFilePicker() {
 }
 
 async function uploadExerciseFiles(event, { openGenerator = false } = {}) {
-  const files = [...(event?.target?.files || [])]
+  const files = [...(event?.dataTransfer?.files || event?.target?.files || [])]
   if (!files.length || isUploadingExerciseFiles.value) return
   isUploadingExerciseFiles.value = true
   exercisesError.value = ''
@@ -3080,9 +3087,27 @@ async function uploadExerciseFiles(event, { openGenerator = false } = {}) {
     exercisesError.value = error.message || 'No se han podido subir los archivos.'
     console.error('Error al subir archivos del ejercicio:', error)
   } finally {
-    if (event?.target) event.target.value = ''
+    if (event?.target && 'value' in event.target && !event?.dataTransfer) event.target.value = ''
     isUploadingExerciseFiles.value = false
   }
+}
+
+function exerciseFilesDragOver(event) {
+  if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'copy'
+  exerciseFilesDragging.value = true
+}
+
+function exerciseFilesDragLeave(event) {
+  if (!event.currentTarget.contains(event.relatedTarget)) exerciseFilesDragging.value = false
+}
+
+function exerciseFilesDrop(event) {
+  if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return
+  event.preventDefault()
+  exerciseFilesDragging.value = false
+  void uploadExerciseFiles(event)
 }
 
 function openExerciseSourcePicker() {
@@ -3206,17 +3231,13 @@ async function generateExerciseFromFiles() {
       replaceActiveExerciseCode(buildExerciseLatex(generatedStructure, { preserveApartadosEnvironment: true }), generatedStructure)
       activeExerciseVersion.value.solucionIA = Boolean(exerciseSourceOptions.generateSolutions)
     } else {
-      const structure = activeExerciseStructure.value
-      if (exerciseSourceOptions.inferConcepts) {
-        structure.contenidosGenerales = generatedStructure.contenidosGenerales
-        structure.contenidos = generatedStructure.contenidos
-        structure.apartados.forEach((part, index) => { part.contenidos = generatedStructure.apartados[index]?.contenidos || part.contenidos })
+      const structure = aggregateExerciseStructure(mergeGeneratedExercise(activeExerciseStructure.value, generatedStructure, exerciseSourceOptions))
+      if (exerciseSourceOptions.generateSolutions) {
+        replaceActiveExerciseCode(buildExerciseLatex(structure, { preserveApartadosEnvironment: true }), structure)
+        activeExerciseVersion.value.solucionIA = true
+      } else {
+        activeExerciseVersion.value.structure = structure
       }
-      if (exerciseSourceOptions.generateGradingCriteria) {
-        structure.gradingCriteria = generatedStructure.gradingCriteria
-        structure.apartados.forEach((part, index) => { part.gradingCriteria = generatedStructure.apartados[index]?.gradingCriteria || part.gradingCriteria })
-      }
-      activeExerciseVersion.value.structure = aggregateExerciseStructure(structure)
     }
     const inferredSubject = mathSubjectsById.get(response.data?.inferredSubjectId)
     if (exerciseSourceOptions.inferClassification && inferredSubject) {
@@ -3322,13 +3343,28 @@ function deleteSelectedVariation() {
 
 function openSolutionInstructions(apartadoIndex = null) {
   solutionTargetPart.value = apartadoIndex
-  solutionInstructions.value = ''
+  solutionInstructions.value = exerciseEditor.value.aiInstructions || ''
   solutionInstructionsDialog.value = true
 }
 
-function confirmSolutionGeneration() {
+async function saveExerciseAiInstructions(instructions) {
+  const editor = exerciseEditor.value
+  const value = instructions.trim()
+  editor.aiInstructions = value
+  if (editor.id && selectedExerciseId.value === editor.id) {
+    await updateDoc(doc(db, 'ejercicios', editor.id), { aiInstructions: value })
+    const listed = exercises.value.find((item) => item.id === editor.id)
+    if (listed) listed.aiInstructions = value
+  }
+}
+
+async function confirmSolutionGeneration() {
   const instructions = solutionInstructions.value.trim()
   const target = solutionTargetPart.value
+  try { await saveExerciseAiInstructions(instructions) } catch (error) {
+    exercisesError.value = 'No se han podido guardar las indicaciones del ejercicio. Vuelve a intentarlo.'
+    return
+  }
   solutionInstructionsDialog.value = false
   if (target === null) void generateOriginalExerciseSolution(instructions)
   else void generateExercisePartSolution(target, instructions)
@@ -3526,7 +3562,7 @@ async function openVariationGeneration() {
   if (isGeneratingVariation.value || isSavingExercise.value) return
   exerciseVisuals.form.experimental = false
   exerciseVisuals.form.instructions = ''
-  exerciseVisuals.form.exerciseInstructions = ''
+  exerciseVisuals.form.exerciseInstructions = exerciseEditor.value.aiInstructions || ''
   pendingVisualVariant.value = null
   exercisesError.value = ''
   exerciseVisuals.generationDialog = true
@@ -3554,6 +3590,7 @@ async function addExerciseVariation(experimental = false) {
   exercisesError.value = ''
   let generatedFile = null
   try {
+    await saveExerciseAiInstructions(exerciseVisuals.form.exerciseInstructions)
     let draft = pendingVisualVariant.value?.key === cacheKey ? pendingVisualVariant.value : null
     if (!draft) {
       const references = await exerciseVisuals.referenceImages(editor)
@@ -3567,7 +3604,7 @@ async function addExerciseVariation(experimental = false) {
         instructions: exerciseVisuals.form.exerciseInstructions,
         visualGeneration: true, imageMode: exerciseVisuals.form.imageMode,
         imageOutput,
-        imageInstructions: exerciseVisuals.form.instructions, referenceImages: references,
+        imageInstructions: exerciseVisuals.form.exerciseInstructions, referenceImages: references,
       })
       const enunciado = response.data?.enunciado?.trim()
       if (!enunciado) throw new Error('La IA no ha devuelto un ejercicio válido.')
@@ -3581,7 +3618,7 @@ async function addExerciseVariation(experimental = false) {
       if (!exerciseVisuals.form.imageModel) throw new Error('El ejercicio está preparado. Selecciona un generador para crear su imagen.')
       progressPhase = 'Generando la imagen'
       updateProgressText()
-      generatedFile = await exerciseVisuals.prepareVariationImage(draft.imagePlan, variation, draft.references)
+      generatedFile = await exerciseVisuals.prepareVariationImage(draft.imagePlan, variation, draft.references, exerciseVisuals.form.exerciseInstructions)
       variation.enunciado = replaceGraphicReference(variation.enunciado, 'neope_generated_1', generatedFile.latexName)
       variation.archivos.push(generatedFile)
       variation.structure = mergeExerciseStructure(parseExerciseLatex(variation.enunciado), variation.structure)
@@ -3602,7 +3639,7 @@ async function addExerciseVariation(experimental = false) {
     if (needsSolution) {
       progressPhase = 'Resolviendo la variante'
       updateProgressText()
-      const response = await httpsCallable(functions, 'generateExerciseSolution', { timeout: 120000 })({ enunciado: variation.enunciado, model, curriculum: exerciseAiCurriculum(), styleConceptIds: exerciseStyleConceptIds() })
+      const response = await httpsCallable(functions, 'generateExerciseSolution', { timeout: 120000 })({ enunciado: variation.enunciado, model, instructions: exerciseVisuals.form.exerciseInstructions, curriculum: exerciseAiCurriculum(), styleConceptIds: exerciseStyleConceptIds() })
       const solved = removeBlankLinesInsideAligned(response.data?.enunciado?.trim() || '')
       const issues = validateExerciseSolutionSource(normalizeDisplayMathDelimiters(variation.enunciado), normalizeDisplayMathDelimiters(solved))
       if (!solved || issues.length) throw new Error(`No se ha podido completar la solución de la variante. ${issues[0] || ''}`)
@@ -4012,6 +4049,7 @@ async function saveExercise(options = {}) {
       visibility: previousData.visibility === 'public' ? 'public' : 'private',
       curriculum,
       tags: normalizeTags(exerciseEditor.value.tags),
+      aiInstructions: String(exerciseEditor.value.aiInstructions || '').trim(),
       archivos: normalizeExerciseFiles(exerciseEditor.value.archivos),
       imageHistory: exerciseEditor.value.imageHistory || [],
       solucionIA: Boolean(exerciseEditor.value.solucionIA),
@@ -5883,9 +5921,6 @@ onBeforeUnmount(() => {
                     <div class="exercise-result-toolbar">
                       <span class="exercise-result-subject" :title="exerciseSubjectLabel(exercise)">{{ exerciseSubjectLabel(exercise) }}</span>
                       <span class="exercise-result-toolbar-spacer" />
-                      <v-tooltip :text="searchExerciseReadiness(exercise).complete ? 'Esta versión está completa' : `Esta versión está incompleta: ${searchExerciseReadiness(exercise).reasons.join(' ')}`" location="top">
-                        <template #activator="{ props }"><v-icon v-bind="props" :icon="searchExerciseReadiness(exercise).complete ? 'mdi-check-circle-outline' : 'mdi-alert-circle-outline'" :color="searchExerciseReadiness(exercise).complete ? 'success' : 'warning'" size="13" :aria-label="searchExerciseReadiness(exercise).complete ? 'Versión completa' : 'Versión incompleta'" /></template>
-                      </v-tooltip>
                       <v-tooltip :text="searchExercisePublished(exercise) ? 'Retirar esta versión del entrenamiento' : 'Publicar esta versión para alumnos'" location="top">
                         <template #activator="{ props }"><v-btn v-bind="props" :icon="searchExercisePublished(exercise) ? 'mdi-eye-outline' : 'mdi-eye-off-outline'" size="x-small" variant="text" :color="searchExercisePublished(exercise) ? 'primary' : undefined" :loading="Boolean(trainingPublicationBusy[exercise.id])" :disabled="Boolean(trainingPublicationBusy[exercise.id])" :aria-label="searchExercisePublished(exercise) ? 'Retirar esta versión del entrenamiento' : 'Publicar esta versión para alumnos'" :aria-pressed="searchExercisePublished(exercise)" class="exercise-training-publication" @click.stop="toggleStudentTrainingPublication(exercise)" /></template>
                       </v-tooltip>
@@ -5893,6 +5928,7 @@ onBeforeUnmount(() => {
                     <ExerciseVariantSelector
                       :model-value="searchExerciseVersionIndex(exercise)"
                       :variations="exercise.variaciones || []"
+                      :readiness="searchExerciseVersionReadiness(exercise)"
                       :publication-root="exercise.studentTrainingPublished === true"
                       show-publication
                       compact
@@ -6012,12 +6048,12 @@ onBeforeUnmount(() => {
                     @update:target="exerciseGradingTarget = $event"
                   />
                 </div>
-                <div v-show="exerciseEditorTab === 'files'" class="exercise-editor-files">
+                <div v-show="exerciseEditorTab === 'files'" class="exercise-editor-files" :class="{ 'exercise-editor-files-dragging': exerciseFilesDragging }" @dragenter="exerciseFilesDragOver" @dragover="exerciseFilesDragOver" @dragleave="exerciseFilesDragLeave" @drop="exerciseFilesDrop">
                   <input ref="exerciseAttachmentInput" type="file" accept=".png,.jpg,.jpeg,.pdf,image/png,image/jpeg,application/pdf" multiple hidden @change="uploadExerciseFiles" />
                   <div class="exercise-files-actions">
                     <div>
                       <strong>Archivos del ejercicio</strong>
-                      <span>Imágenes y otros recursos que podrá utilizar el código LaTeX.</span>
+                      <span>Arrastra aquí imágenes o archivos PDF, o utiliza el botón para añadirlos.</span>
                     </div>
                     <div class="exercise-files-action-buttons">
                       <v-btn v-if="activeExerciseFiles.length" color="primary" variant="tonal" prepend-icon="mdi-auto-fix" @click="exerciseSourceDialog = true">Generar desde archivos</v-btn>

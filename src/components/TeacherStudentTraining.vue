@@ -10,6 +10,16 @@ const history = ref([]), active = ref(null), selected = ref([]), loading = ref(f
 const format = new Intl.NumberFormat('es-ES', { maximumFractionDigits: 4 })
 const score = (segments) => (segments || []).reduce((sum, segment) => sum + (Number(segment.obtained) || 0), 0)
 const maximum = (segments) => (segments || []).reduce((sum, segment) => sum + (Number(segment.maximum) || 0), 0)
+const completedCount = computed(() => history.value.filter((item) => item.status === 'completed').length)
+const openCount = computed(() => history.value.filter((item) => item.status !== 'completed').length)
+const recordedCount = computed(() => history.value.filter((item) => item.trackedMs != null).length)
+const recordedTime = computed(() => history.value.reduce((sum, item) => sum + (Number(item.trackedMs) || 0), 0))
+function displayTime(value) {
+  if (value == null) return 'Tiempo no registrado'
+  const minutes = Math.floor(Math.max(0, value) / 60000)
+  if (minutes < 1) return 'Menos de 1 min'
+  return minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`
+}
 const currentScore = computed(() => (active.value?.assessmentSegments || []).reduce((sum, segment) => sum + segment.criteria.reduce((total, criterion) => total + (selected.value.includes(`${segment.id}:${criterion.id}`) ? criterion.points : 0), 0), 0))
 const callable = (data) => httpsCallable(functions, 'manageTeacherStudentMessages', { timeout: 130000 })({ groupId: props.groupId, studentId: props.studentId, ...data }).then((result) => result.data)
 let request = 0
@@ -23,7 +33,7 @@ function startSwipe(event) {
 function endSwipe(event) {
   if (!swipeStart || !event.changedTouches.length) return
   const touch = event.changedTouches[0], dx = touch.clientX - swipeStart.x, dy = touch.clientY - swipeStart.y
-  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+  if (active.value?.status === 'completed' && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
     if (dx < 0 && swipeStart.nearRight) assessmentOpen.value = true
     else if (dx > 0 && assessmentOpen.value) assessmentOpen.value = false
   }
@@ -64,14 +74,16 @@ onBeforeUnmount(() => { request++; clearPdf() })
 
 <template>
   <section class="training-panel" aria-label="Ejercicios del alumno">
-    <header class="panel-heading"><v-btn v-if="active" icon="mdi-arrow-left" size="small" variant="text" aria-label="Volver al historial" @click="back" /><strong>{{ active ? 'Ejercicio resuelto' : 'Ejercicios realizados' }}</strong><v-spacer v-if="active" /><v-btn v-if="active" icon="mdi-clipboard-check-outline" size="small" variant="text" :aria-expanded="assessmentOpen" aria-label="Mostrar evaluación" title="Mostrar evaluación" @click="assessmentOpen = !assessmentOpen" /></header>
+    <header class="panel-heading"><v-btn v-if="active" icon="mdi-arrow-left" size="small" variant="text" aria-label="Volver al historial" @click="back" /><strong>{{ active ? 'Ejercicio resuelto' : 'Actividad del alumno' }}</strong><v-spacer v-if="active" /><v-btn v-if="active?.status === 'completed'" icon="mdi-clipboard-check-outline" size="small" variant="text" :aria-expanded="assessmentOpen" aria-label="Mostrar evaluación" title="Mostrar evaluación" @click="assessmentOpen = !assessmentOpen" /></header>
     <v-progress-linear v-if="loading" indeterminate color="primary" />
     <v-alert v-if="error" type="error" variant="tonal" density="compact" closable @click:close="error = ''">{{ error }}</v-alert>
     <div v-if="!active" class="history">
-      <p v-if="!loading && !history.length">Este alumno todavía no ha completado ejercicios.</p>
+      <div v-if="history.length" class="activity-summary"><span>{{ completedCount }} autoevaluados<span v-if="openCount"> · {{ openCount }} en curso</span></span><span v-if="recordedCount">{{ displayTime(recordedTime) }} registrado<span v-if="recordedCount < history.length"> · {{ history.length - recordedCount }} sin datos de tiempo</span></span><span v-else>Tiempo todavía no registrado</span><small>Tiempo aproximado con el entrenamiento visible.</small></div>
+      <p v-if="!loading && !history.length">Este alumno todavía no tiene ejercicios abiertos ni autoevaluados.</p>
       <button v-for="item in history" :key="item.id" type="button" class="history-item" @click="choose(item)">
-        <span class="history-row"><small>{{ item.completedAt ? new Date(item.completedAt).toLocaleString('es-ES', { dateStyle: 'medium', timeStyle: 'short' }) : '' }}</small><strong>{{ format.format(score(item.segments)) }} / {{ format.format(maximum(item.segments)) }}</strong></span>
+        <span class="history-row"><small>{{ (item.completedAt || item.startedAt) ? new Date(item.completedAt || item.startedAt).toLocaleString('es-ES', { dateStyle: 'medium', timeStyle: 'short' }) : 'Fecha no disponible' }}</small><strong v-if="item.status === 'completed'">{{ format.format(score(item.segments)) }} / {{ format.format(maximum(item.segments)) }}</strong><strong v-else class="in-progress">En curso</strong></span>
         <MathText class="history-title" :text="item.title" />
+        <small class="history-time">{{ displayTime(item.trackedMs) }}</small>
       </button>
     </div>
     <v-layout v-else class="detail" @touchstart.passive="startSwipe" @touchend.passive="endSwipe" @touchcancel="swipeStart = null">
@@ -102,6 +114,7 @@ onBeforeUnmount(() => { request++; clearPdf() })
 .panel-heading { display:flex; align-items:center; gap:8px; padding:10px 12px; min-height:50px; background:#fff; color:#315f96; }
 .history { overflow-y:auto; padding:12px; display:grid; align-content:start; gap:10px; }
 .history p,.assessment p { color:#71839a; font-size:.85rem; }
+.activity-summary { display:grid; gap:3px; color:#315f94; font-size:.8rem; }.activity-summary small,.history-time { color:#71839a; font-size:.73rem; }.in-progress { font-size:.76rem; color:#a66a14; }
 .history-item { display:grid; gap:5px; padding:10px 12px; border-radius:5px; background:#fff; box-shadow:0 2px 8px #1d375419; text-align:left; color:#315f94; }
 .history-row { display:flex; justify-content:space-between; gap:12px; }.history-row small { color:#71839a; }.history-title { overflow:hidden; max-height:3.2em; font-size:.8rem; }
 .detail { position:relative; display:flex; flex:1 1 0; min-height:0; overflow:hidden; }.exercise-pdf { flex:1 1 0; min-width:0; min-height:0; height:100%; }

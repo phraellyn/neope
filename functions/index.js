@@ -1630,6 +1630,12 @@ ${variation?.enunciado || ''}`
         if (variation.imagePlan?.needed && !variation.imagePlan.prompt?.trim()) validationIssues.push('La imagen nueva necesita una especificación completa en imagePlan.prompt.')
         if (visual.output === 'tikz' && references.length) validationIssues.push('Dibuja las figuras directamente en TikZ; no uses imágenes externas.')
         if (visual.mode === 'required' && (visual.output === 'tikz' ? !tikzFigures(variation.enunciado).length : !generated)) validationIssues.push(visual.output === 'tikz' ? 'Debes incluir la figura TikZ nueva solicitada.' : 'Debes incluir la imagen externa nueva solicitada.')
+        if (visual.mode === 'auto') {
+          const statement = variation.enunciado.replace(/\\begin\s*\{solucion\}[\s\S]*?\\end\s*\{solucion\}/g, '')
+          if (visual.hasTikz && !tikzFigures(statement).length && !/\\tikz\b/.test(statement)) validationIssues.push('El enunciado original usa TikZ; incluye una figura TikZ nueva en el enunciado de la variante.')
+          if (visual.hasExternalImage && visual.output === 'raster' && !graphicReferences(statement).some((entry) => entry.name === 'neope_generated_1')) validationIssues.push('El enunciado original incluye una imagen externa; incluye una imagen nueva neope_generated_1 en el enunciado de la variante.')
+          if (visual.hasExternalImage && visual.output === 'tikz' && !tikzFigures(statement).length && !/\\tikz\b/.test(statement)) validationIssues.push('El enunciado original incluye una imagen; incorpora una figura TikZ nueva en el enunciado de la variante.')
+        }
         if (visual.mode === 'none' && references.length) validationIssues.push('No debes incluir imágenes externas en esta variante.')
         if (references.some((entry) => entry.name !== 'neope_generated_1')) validationIssues.push('Sustituye las imágenes del original por una figura TikZ nueva o neope_generated_1 para que los datos del dibujo correspondan a la variante; no inventes nombres de archivo.')
       }
@@ -2117,6 +2123,11 @@ function normalizeGeneratedAchievements(achievements, points, law, model, { pres
   }).filter((item) => item.description)
   const targetCents = Math.max(0, Math.round((Number(points) || 0) * 100))
   if (!targetCents || !result.length) return []
+  if (!preserveDescriptions) {
+    const allocated = allocateQuarterPoints(result, points)
+    if (!allocated) throw new HttpsError('failed-precondition', 'No se pueden repartir los criterios en múltiplos de 0,25 con la puntuación y el número de logros propuestos. Revisa la puntuación del ejercicio o vuelve a intentarlo.')
+    return allocated
+  }
   const rawTotal = result.reduce((sum, item) => sum + item.points, 0)
   if (rawTotal <= 0) result = result.map((item) => ({ ...item, points: 1 }))
   const weight = result.reduce((sum, item) => sum + item.points, 0)
@@ -2158,7 +2169,7 @@ export const generateDocumentContent = onCall({
       .filter((item) => !item.stage || item.stage === stage)
       .map((item) => ({ id: item.id, code: item.code, keyCompetencyId: item.keyCompetencyId, description: item.description })),
   }
-  const concepts = (Array.isArray(request.data?.concepts) ? request.data.concepts : []).slice(0, 240).map((item) => ({
+  const concepts = (Array.isArray(request.data?.concepts) ? request.data.concepts : []).slice(0, 2000).map((item) => ({
     id: clean(item?.id, 180),
     title: clean(item?.title, 300),
     path: clean(item?.path, 1_000),
@@ -2227,7 +2238,6 @@ export const generateDocumentContent = onCall({
   const teacherInstructions = documentGenerationInstructions(mode, sourceType, request.data?.instructions)
   const promptPayload = {
     task,
-    teacherStyle,
     ...(teacherInstructions ? { teacherInstructions } : {}),
     context: {
       course,
@@ -2310,7 +2320,10 @@ ${mode === 'exercise' ? `- Devuelve inferredCourse e inferredSubjectId eligiendo
 - Si generationOptions.generateSolutions es false, answer y workedSolution deben ser cadenas vacías. Si generationOptions.generateGradingCriteria es false, achievements debe ser vacío. Si generationOptions.inferConcepts es false, contentIds debe conservar los aportados o quedar vacío.` : '- Devuelve inferredCourse e inferredSubjectId con los valores recibidos en context.'}
 ${achievementGranularityInstructions(course)}
 - Antes de devolver la respuesta, revisa que ninguna descripción contenga varias acciones evaluables que deban tener puntuación independiente y que la suma de los logros de cada segmento sea exacta.
-- Mantén las soluciones en un ancho editorial de 8 cm, sin líneas vacías dentro de aligned y usando matrizp, detp y sistemap para matrices, determinantes y sistemas.`,
+- Mantén las soluciones en un ancho editorial de 8 cm y sin líneas vacías dentro de aligned. Emplea comandos y entornos propios únicamente si figuran en latexCapabilities; en otro caso usa construcciones estándar compatibles.
+- En cada segmento, asigna los conceptos más específicos que correspondan, eligiendo exclusivamente identificadores del catálogo. No sustituyas un concepto final por su padre cuando el concepto final esté disponible.
+- Para nuevos criterios, utiliza puntuaciones positivas en múltiplos de 0,25, con suma exactamente igual a la puntuación del segmento. Si la fuente no indica puntuación, propone una puntuación positiva en múltiplos de 0,25; no cambies puntuaciones explícitas de la fuente.
+${teacherStyle ? `\nGUÍA PERSONAL DEL PROFESOR PARA SOLUCIONES Y EXPLICACIONES:\nAplica íntegramente estas instrucciones a las soluciones y gráficos que generes, respetando los comandos disponibles y la fidelidad al material original:\n${teacherStyle}` : ''}`,
         }, { role: 'user', content: userContent }],
         response_format: documentContentResponseFormat,
         provider: { require_parameters: true, data_collection: 'deny', allow_fallbacks: true, sort: 'throughput' },
@@ -2355,6 +2368,21 @@ ${achievementGranularityInstructions(course)}
         competencial: Boolean(exercise?.competencial),
       }
     }).filter((exercise) => exercise.statement)
+    if (mode === 'exercise') {
+      const options = request.data?.generationOptions || {}
+      for (const exercise of generatedExercises) {
+        const segments = exercise.parts.length ? exercise.parts : [exercise]
+        if (options.generateSolutions && segments.some((segment) => !segment.workedSolution)) {
+          throw new HttpsError('failed-precondition', 'La IA no ha generado una solución para cada apartado. Vuelve a intentarlo con otro modelo.')
+        }
+        if (options.inferConcepts && segments.some((segment) => !segment.contentIds.length)) {
+          throw new HttpsError('failed-precondition', 'La IA no ha asignado conceptos válidos a todos los apartados. Vuelve a intentarlo o asígnalos manualmente.')
+        }
+        if (options.generateGradingCriteria && segments.some((segment) => !segment.achievements.length)) {
+          throw new HttpsError('failed-precondition', 'La IA no ha generado criterios con puntuación para todos los apartados. Vuelve a intentarlo.')
+        }
+      }
+    }
     const beforeExercisesLatex = mode === 'align'
       ? ''
       : normalizeGeneratedLatex(generated.beforeExercisesLatex, 60_000)

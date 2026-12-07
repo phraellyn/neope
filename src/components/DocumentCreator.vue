@@ -25,6 +25,7 @@ import { aggregateExerciseStructure, buildExerciseLatex, buildExercisePartLatex,
 import { compactExerciseConceptLabel, exerciseSolutionOrigin, exerciseStatementText, exerciseVersionAuthors } from '../utils/exerciseCardMetadata'
 import { hasPublishedExerciseVersion, matchesExerciseStatusFilters } from '../utils/exerciseSearchFilters'
 import { trainingReadiness } from '../../functions/studentTrainingLogic'
+import { exerciseReadinessSummary } from '../utils/exerciseReadinessSummary'
 import { normalizeAlignedLineBreaks, normalizeDisplayMathDelimiters } from '../utils/latexNormalization'
 import { appendShortAnswers, canonicalFieldKey, ensureShortAnswerTikzCompatibility, ensureTikzPaddingCompatibility, isInternalTemplate, migrateDocumentTemplate, readDocumentTemplate, renderTemplateWrapper, splitFinalDocumentCode, templateHeader, upgradeExerciseCollectionHeader } from '../utils/documentTemplate'
 import { documentSourceContent, editableDocumentParts, repairNestedLegacyDocument } from '../utils/latexDocumentSource'
@@ -1824,9 +1825,14 @@ function documentExerciseReadiness(exercise, versionIndex) {
   if (!source || typeof source !== 'object') return trainingReadiness({}, options)
   const cached = documentReadinessCache.get(source)
   if (cached?.exerciseId === exercise.id && cached.variant === options.variant) return cached.result
-  const result = trainingReadiness(source, options)
+  const readiness = trainingReadiness(source, options)
+  const result = { ...readiness, missing: exerciseReadinessSummary(source, readiness) }
   documentReadinessCache.set(source, { exerciseId: exercise.id, variant: options.variant, result })
   return result
+}
+function documentExerciseVersionReadiness(exercise) {
+  if (!exercise) return []
+  return Array.from({ length: (exercise.variaciones?.length || 0) + 1 }, (_, index) => documentExerciseReadiness(exercise, index))
 }
 
 const documentFilterExerciseCounts = computed(() => {
@@ -4740,6 +4746,7 @@ defineExpose({
                       <ExerciseVariantSelector
                         :model-value="selectedVersionFor(exercise)"
                         :variations="exercise.variaciones || []"
+                        :readiness="documentExerciseVersionReadiness(exercise)"
                         compact
                         show-publication
                         :publication-root="exercise.studentTrainingPublished === true"
@@ -4853,6 +4860,7 @@ defineExpose({
                       :apartados="queueApartados"
                       :apartado-pdf="queueApartadoPdf"
                       :metrics="queueMetrics"
+                      :version-readiness="documentExerciseVersionReadiness"
                       :container-id="item.blockId"
                       @drag-start="(event, block) => startQueueDrag(event, block)"
                       @drop-block="(event, target, container) => dropOnQueueSection(event, 'required', target, container)"
@@ -4866,6 +4874,7 @@ defineExpose({
                       v-if="!isTool(item)"
                       :model-value="item.version"
                       :variations="exerciseForQueue(item)?.variaciones || []"
+                      :readiness="documentExerciseVersionReadiness(exerciseForQueue(item))"
                       compact
                       @update:model-value="setQueueBlockVersion(item, $event)"
                     />

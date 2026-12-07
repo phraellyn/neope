@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { httpsCallable } from 'firebase/functions'
 import { useDisplay } from 'vuetify'
 import { functions } from '../services/firebase'
@@ -35,6 +35,28 @@ let historyPdfRequest = 0
 const showHistory = computed(() => props.active === 'history')
 const visibleHistory = computed(() => expandedHistoryId.value ? history.value.filter((item) => item.id === expandedHistoryId.value) : history.value)
 const skippedKeys = new Set()
+let activityTarget = null
+let activityQueue = Promise.resolve()
+let activityInterval = null
+function sendActivity(target, action) {
+  if (!target) return
+  activityQueue = activityQueue.catch(() => {}).then(() => httpsCallable(functions, 'updateStudentTraining', { timeout: 20000 })({ groupId: target.groupId, sessionId: target.sessionId, action })).catch(() => {})
+}
+function syncActivity() {
+  if (typeof document === 'undefined') return
+  const next = document.visibilityState === 'visible' && props.active === 'training' && session.value?.id
+    ? { groupId: props.group.id, sessionId: session.value.id } : null
+  if (activityTarget?.groupId === next?.groupId && activityTarget?.sessionId === next?.sessionId) return
+  sendActivity(activityTarget, 'activity-stop')
+  activityTarget = next
+  sendActivity(activityTarget, 'activity-start')
+}
+watch([() => session.value?.id, () => props.group.id, () => props.active], syncActivity)
+onMounted(() => {
+  document.addEventListener('visibilitychange', syncActivity)
+  activityInterval = window.setInterval(() => sendActivity(activityTarget, 'activity-pulse'), 30_000)
+  syncActivity()
+})
 let requestNumber = 0
 let pendingAlert = false
 const displayedSelection = computed(() => {
@@ -186,7 +208,7 @@ async function action(name) {
   finally { if (busy.value) finishBusy() }
 }
 watch(() => props.group.id, load, { immediate: true })
-onBeforeUnmount(() => { requestNumber += 1; session.value = null; clearPdf(); closeHistoryPdf(); emit('assessment-change', { available: false, open: false }) })
+onBeforeUnmount(() => { document.removeEventListener('visibilitychange', syncActivity); window.clearInterval(activityInterval); sendActivity(activityTarget, 'activity-stop'); activityTarget = null; requestNumber += 1; session.value = null; clearPdf(); closeHistoryPdf(); emit('assessment-change', { available: false, open: false }) })
 </script>
 
 <template>

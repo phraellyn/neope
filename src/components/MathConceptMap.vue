@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { arc, hierarchy, partition, select, zoom, zoomIdentity } from 'd3'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
-import { mathCurriculum, toggleHierarchySelection } from '../data/mathCurriculum'
+import { mathCurriculum, normalizeHierarchySelection, toggleHierarchySelection } from '../data/mathCurriculum'
 import { conceptProgressLabel } from '../utils/conceptProgressLabel'
 
 const props = defineProps({
@@ -59,10 +59,10 @@ const conceptSelectionMode = computed(() => props.selectionMode && Boolean(props
 const lightweightRendering = computed(() => prefersTouchRendering || props.configurationMode)
 const effectiveFitMargin = computed(() => prefersTouchRendering ? 18 : fitMargin)
 const subjectIdSet = computed(() => new Set(props.subjectNodeIds))
-const exerciseSelectedIdSet = computed(() => new Set(props.selectedNodeIds))
+const exerciseSelectedIdSet = computed(() => new Set(normalizeHierarchySelection(props.nodes, props.selectedNodeIds)))
 const visibleNodes = computed(() => {
   if (!props.activeSubjectId || props.configurationMode) return props.nodes
-  const allowedIds = new Set([...props.subjectNodeIds, rootId])
+  const allowedIds = new Set(normalizeHierarchySelection(props.nodes, [...props.subjectNodeIds, rootId]))
   return props.nodes.filter((node) => allowedIds.has(node.id))
 })
 
@@ -476,7 +476,7 @@ const countEntries = computed(() => [
 function toggleExerciseNode(nodeId) {
   if (!conceptSelectionMode.value) return
   emit('select-concept', nodeId)
-  emit('update-selected-node-ids', toggleHierarchySelection(props.nodes, props.selectedNodeIds, nodeId))
+  emit('update-selected-node-ids', toggleHierarchySelection(props.nodes, [...exerciseSelectedIdSet.value], nodeId))
 }
 
 function toggleSegmentSelection(segment, event) {

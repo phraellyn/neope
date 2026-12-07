@@ -4,6 +4,7 @@ import { conceptProgress, pdfStoragePath, selectTrainingCandidate, terminalConce
 import { examPdfCandidates, examResultItem, safeExamAssessment, safeExamExercise, safeExamFeedback } from './studentExam.js'
 import { documentAssessmentLabels } from './documentAssessmentLabels.js'
 import { completedInTrainingDateRange, validTrainingDateRange } from './trainingDateRange.js'
+import { trainingActivityElapsed, updateTrainingActivity } from './trainingActivity.js'
 
 const validId = (value) => typeof value === 'string' && value.length > 0 && value.length <= 500 && value !== '.' && value !== '..' && !value.includes('/')
 const unique = (values) => [...new Set(Array.isArray(values) ? values.filter(validId) : [])]
@@ -134,7 +135,7 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
     const rawDuration = Number(version.durationMinutes || version.structure?.tiempo)
     const durationMinutes = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 15
     const session = { id, groupId: data.groupId, subjectId: context.group.subjectId, status: 'active', key: candidate.key, exerciseId: candidate.exerciseId, variationId: candidate.variationId, selectedConceptIds: selected, targetConceptId: candidate.targetConceptId, deferredKeys,
-      segments: candidate.segments, statementPath: privateStatement, solutionPath: privateSolution, durationMinutes, timer: { elapsedMs: 0, runningSince: Date.now(), alerted: false } }
+      segments: candidate.segments, statementPath: privateStatement, solutionPath: privateSolution, durationMinutes, startedAt: new Date().toISOString(), timer: { elapsedMs: 0, runningSince: Date.now(), alerted: false } }
     try { await db.runTransaction(async (tx) => {
       const current = await tx.get(context.session)
       if (['active', 'review'].includes(current.data()?.status)) throw new HttpsError('failed-precondition', 'Ya hay un ejercicio en curso.')
@@ -221,7 +222,7 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
       const privateSolution = `studentTraining/${context.code}/${id}/solution.pdf`
       const review = data.action === 'history-reevaluate'
       const duration = Number(version.durationMinutes || version.structure?.tiempo)
-      const session = { id, groupId: data.groupId, subjectId: attempt.subjectId, status: review ? 'review' : 'active', key: attempt.key, exerciseId: attempt.exerciseId, variationId: attempt.variationId || null, selectedConceptIds: Array.isArray(attempt.selectedConceptIds) ? attempt.selectedConceptIds : [...new Set((attempt.segments || []).flatMap((segment) => segment.conceptIds || []))], segments, statementPath: privateStatement, solutionPath: privateSolution, durationMinutes: Number.isFinite(duration) && duration > 0 ? duration : 15, timer: { elapsedMs: 0, runningSince: review ? null : Date.now(), alerted: false }, ...(review ? { historyAttemptId: data.attemptId, criteriaIds: Array.isArray(attempt.criteriaIds) ? attempt.criteriaIds : [], legacyAssessment: !Array.isArray(attempt.criteriaIds) } : {}) }
+      const session = { id, groupId: data.groupId, subjectId: attempt.subjectId, status: review ? 'review' : 'active', key: attempt.key, exerciseId: attempt.exerciseId, variationId: attempt.variationId || null, selectedConceptIds: Array.isArray(attempt.selectedConceptIds) ? attempt.selectedConceptIds : [...new Set((attempt.segments || []).flatMap((segment) => segment.conceptIds || []))], segments, statementPath: privateStatement, solutionPath: privateSolution, durationMinutes: Number.isFinite(duration) && duration > 0 ? duration : 15, startedAt: new Date().toISOString(), timer: { elapsedMs: 0, runningSince: review ? null : Date.now(), alerted: false }, ...(review ? { historyAttemptId: data.attemptId, criteriaIds: Array.isArray(attempt.criteriaIds) ? attempt.criteriaIds : [], legacyAssessment: !Array.isArray(attempt.criteriaIds) } : {}) }
       try {
         await Promise.all([bucket.file(privateStatement).save(statement, { resumable: false, contentType: 'application/pdf' }), bucket.file(privateSolution).save(solution, { resumable: false, contentType: 'application/pdf' })])
         await db.runTransaction(async (tx) => {
@@ -251,7 +252,8 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
       const now = Date.now()
       const timer = session.timer || { elapsedMs: 0, runningSince: now, alerted: false }
       const elapsed = Math.max(0, Number(timer.elapsedMs) || 0) + (timer.runningSince ? Math.max(0, now - timer.runningSince) : 0)
-      if (data.action === 'pause' && session.status === 'active') session.timer = { ...timer, elapsedMs: elapsed, runningSince: null }
+      if (['activity-start', 'activity-pulse', 'activity-stop'].includes(data.action)) session.activity = updateTrainingActivity(session.activity, data.action, now)
+      else if (data.action === 'pause' && session.status === 'active') session.timer = { ...timer, elapsedMs: elapsed, runningSince: null }
       else if (data.action === 'resume' && session.status === 'active') session.timer = { ...timer, runningSince: timer.runningSince || now }
       else if (data.action === 'reset' && session.status === 'active') session.timer = { elapsedMs: 0, runningSince: timer.runningSince ? now : null, alerted: false }
       else if (data.action === 'alerted' && session.status === 'active') session.timer = { ...timer, alerted: true }
@@ -267,7 +269,8 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
         const segments = session.segments.map((segment) => ({ conceptIds: segment.conceptIds, maximum: segment.maximum, obtained: segment.criteria.reduce((sum, criterion) => sum + (selected.has(`${segment.id}:${criterion.id}`) ? criterion.points : 0), 0) }))
         const previous = session.historyAttemptId ? (await tx.get(context.attempts.doc(session.historyAttemptId))).data() : null
         if (session.historyAttemptId && (!previous || previous.subjectId !== session.subjectId)) throw new HttpsError('not-found', 'El intento original ya no está disponible.')
-        tx.set(context.attempts.doc(session.historyAttemptId || session.id), { groupId: session.groupId, subjectId: session.subjectId, key: session.key, exerciseId: session.exerciseId, variationId: session.variationId, status: 'completed', segments, assessmentSegments: session.segments, criteriaIds: [...selected], selectedConceptIds: session.selectedConceptIds || [], completedAt: previous?.completedAt || new Date(now).toISOString(), updatedAt: new Date(now).toISOString() })
+        const trackedMs = session.historyAttemptId ? previous?.trackedMs : trainingActivityElapsed(session.activity, now)
+        tx.set(context.attempts.doc(session.historyAttemptId || session.id), { groupId: session.groupId, subjectId: session.subjectId, key: session.key, exerciseId: session.exerciseId, variationId: session.variationId, status: 'completed', segments, assessmentSegments: session.segments, criteriaIds: [...selected], selectedConceptIds: session.selectedConceptIds || [], ...(session.startedAt && !session.historyAttemptId ? { startedAt: session.startedAt } : previous?.startedAt ? { startedAt: previous.startedAt } : {}), ...(trackedMs != null ? { trackedMs } : {}), completedAt: previous?.completedAt || new Date(now).toISOString(), updatedAt: new Date(now).toISOString() })
         tx.set(usedRef, { key: session.key, subjectId: session.subjectId, status: 'completed', completedAt: new Date(now).toISOString() })
         session.deferredKeys = unique(session.deferredKeys).filter((key) => key !== session.key)
         session.status = 'completed'
@@ -337,8 +340,10 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
       const attempts = db.collection(`studentTraining/${data.studentId}/attempts`)
       const subjectId = group.data().subjectId
       if (data.trainingAction === 'list') {
-        const snapshot = await attempts.where('subjectId', '==', subjectId).get()
+        const [snapshot, currentSnapshot] = await Promise.all([attempts.where('subjectId', '==', subjectId).get(), db.doc(`studentTraining/${data.studentId}/sessions/${data.groupId}`).get()])
         const history = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() })).filter((item) => item.status === 'completed')
+        const current = currentSnapshot.data()
+        if (current && current.subjectId === subjectId && ['active', 'review'].includes(current.status) && !current.historyAttemptId) history.push({ ...current, trackedMs: trainingActivityElapsed(current.activity, Date.now()) })
         const roots = new Map(await Promise.all([...new Set(history.map((item) => item.exerciseId).filter(validId))].map(async (id) => [id, (await db.doc(`ejercicios/${id}`).get()).data() || {}])))
         return { history: history.map((item) => {
           const root = roots.get(item.exerciseId) || {}
@@ -346,8 +351,8 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
           const structure = version.structure || version
           const parts = structure.parts || structure.apartados || []
           const source = structure.statement?.latex || structure.enunciado || parts.find((part) => part?.statement?.latex || part?.enunciado)?.statement?.latex || parts.find((part) => part?.enunciado)?.enunciado || version.codigo || version.latex || version.titulo || root.titulo || 'Ejercicio de entrenamiento'
-          return { id: item.id, title: String(source).replace(/%[^\n]*/g, '').replace(/\\(?:ej|M|p)\s*(?:\{[^{}]*\})?/g, '').replace(/\s+/g, ' ').trim().slice(0, 180), completedAt: item.completedAt || '', updatedAt: item.updatedAt || '', segments: item.segments || [], assessmentSegments: item.assessmentSegments || [], criteriaIds: Array.isArray(item.criteriaIds) ? item.criteriaIds : null }
-        }).sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt))) }
+          return { id: item.id, status: item.status, title: String(source).replace(/%[^\n]*/g, '').replace(/\\(?:ej|M|p)\s*(?:\{[^{}]*\})?/g, '').replace(/\s+/g, ' ').trim().slice(0, 180), startedAt: item.startedAt || '', completedAt: item.completedAt || '', updatedAt: item.updatedAt || '', trackedMs: Number.isFinite(item.trackedMs) ? item.trackedMs : null, segments: item.status === 'completed' ? item.segments || [] : [], assessmentSegments: item.assessmentSegments || [], criteriaIds: Array.isArray(item.criteriaIds) ? item.criteriaIds : null }
+        }).sort((a, b) => String(b.completedAt || b.startedAt).localeCompare(String(a.completedAt || a.startedAt))) }
       }
       if (!validId(data.attemptId)) throw new HttpsError('invalid-argument', 'El intento no es válido.')
       const reference = attempts.doc(data.attemptId)
@@ -368,7 +373,19 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
         return { saved: true }
       }
       if (data.trainingAction === 'pdf') {
-        const attempt = (await reference.get()).data()
+        let attempt = (await reference.get()).data()
+        if (!attempt || attempt.status !== 'completed') {
+          const current = (await db.doc(`studentTraining/${data.studentId}/sessions/${data.groupId}`).get()).data()
+          attempt = current?.id === data.attemptId && ['active', 'review'].includes(current.status) ? current : null
+          if (attempt) {
+            const path = data.kind === 'solved' ? attempt.solutionPath : attempt.statementPath
+            const expected = `studentTraining/${data.studentId}/${attempt.id}/${data.kind === 'solved' ? 'solution' : 'statement'}.pdf`
+            if (attempt.subjectId !== subjectId || path !== expected) throw new HttpsError('not-found', 'El PDF de este ejercicio ya no está disponible.')
+            const [bytes] = await bucket.file(path).download()
+            if (bytes.length > 7_000_000) throw new HttpsError('resource-exhausted', 'El PDF es demasiado grande para mostrarlo.')
+            return { data: bytes.toString('base64') }
+          }
+        }
         if (!attempt || attempt.status !== 'completed' || attempt.subjectId !== subjectId || !validId(attempt.exerciseId)) throw new HttpsError('not-found', 'El intento ya no está disponible.')
         const root = (await db.doc(`ejercicios/${attempt.exerciseId}`).get()).data()
         const version = attempt.variationId ? (root?.variaciones || []).find((item) => item.id === attempt.variationId) : root

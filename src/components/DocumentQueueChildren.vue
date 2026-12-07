@@ -16,6 +16,7 @@ const props = defineProps({
   apartados: { type: Function, required: true },
   apartadoPdf: { type: Function, required: true },
   metrics: { type: Function, required: true },
+  versionReadiness: { type: Function, default: () => [] },
   containerId: { type: String, required: true },
 })
 
@@ -55,7 +56,7 @@ function exerciseFor(block) {
       @drop.stop="emit('drop-block', $event, block.blockId, containerId)"
     >
       <header :class="{ 'document-tool-child-header--variants': block.type !== 'tool' && exerciseFor(block)?.variaciones?.length }">
-        <ExerciseVariantSelector v-if="block.type !== 'tool'" :model-value="block.version || 0" :variations="exerciseFor(block)?.variaciones || []" compact class="document-child-variants" @update:model-value="emit('version-change', block, $event)" />
+        <ExerciseVariantSelector v-if="block.type !== 'tool'" :model-value="block.version || 0" :variations="exerciseFor(block)?.variaciones || []" :readiness="versionReadiness(exerciseFor(block))" compact class="document-child-variants" @update:model-value="emit('version-change', block, $event)" />
         <v-icon :icon="block.type === 'tool' ? (toolFor(block)?.icon || 'mdi-tools') : 'mdi-file-document-outline'" size="15" />
         <strong>{{ block.type === 'tool' ? (toolFor(block)?.label || 'Herramienta') : exerciseTitle(block) }}</strong>
         <v-spacer />
@@ -100,6 +101,7 @@ function exerciseFor(block) {
         :apartados="apartados"
         :apartado-pdf="apartadoPdf"
         :metrics="metrics"
+        :version-readiness="versionReadiness"
         :container-id="block.blockId"
         @drag-start="(event, item) => emit('drag-start', event, item)"
         @drop-block="(event, target, container) => emit('drop-block', event, target, container)"
@@ -155,7 +157,6 @@ function exerciseFor(block) {
 .document-tool-child > header.document-tool-child-header--variants { padding-left:4px; }
 .document-child-variants { flex:0 1 auto; min-width:0; max-width:55%; overflow-x:auto; border:0; background:transparent; padding:0; }
 .document-child-variants :deep(.exercise-variant-label) { display:none; }
-.document-child-variants :deep(.exercise-variant-option) { flex:0 0 19px; }
 
 .document-tool-child-arguments {
   display: grid;
