@@ -66,7 +66,7 @@ function loadProposal() {
 
 <template>
   <section class="solution-style">
-    <header class="solution-style-header"><div><strong>Estilo de las soluciones</strong><p>Configura tus preferencias personales.</p></div><v-btn color="primary" variant="flat" prepend-icon="mdi-content-save-outline" :loading="saving" @click="emit('save', { style: normalizeSolutionStyle(draft), fullGuide: fullGuideDraft })">Guardar</v-btn></header>
+    <header class="solution-style-header"><div><strong>Estilo de las soluciones</strong><p>Configura tus preferencias personales.</p></div><v-tooltip text="Guardar estilo" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-content-save-outline" variant="text" aria-label="Guardar estilo" :loading="saving" @click="emit('save', { style: normalizeSolutionStyle(draft), fullGuide: fullGuideDraft })" /></template></v-tooltip></header>
     <template v-if="showFullGuide">
       <p class="solution-style-help">La guía completa se envía automáticamente al generar ejercicios o soluciones. Los cambios se aplican al guardar.</p>
       <v-textarea v-model="fullGuideDraft" label="Guía completa" variant="outlined" rows="18" auto-grow maxlength="100000" counter />

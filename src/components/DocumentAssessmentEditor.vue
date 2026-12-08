@@ -81,7 +81,7 @@ function save() {
 
 <template>
   <div class="matrix-editor">
-    <header class="matrix-editor-toolbar"><strong><v-icon icon="mdi-pencil-outline" size="18" /> Editar matriz de evaluación</strong><v-spacer /><v-btn size="small" variant="tonal" color="primary" prepend-icon="mdi-link-variant" @click="openAlignment">Vinculación curricular</v-btn><v-btn color="primary" variant="flat" size="small" prepend-icon="mdi-content-save-outline" :disabled="!valid || !sections.length" @click="save">Guardar cambios</v-btn><v-btn icon="mdi-close" size="small" variant="text" aria-label="Cerrar editor" @click="emit('cancel')" /></header>
+    <header class="matrix-editor-toolbar"><strong><v-icon icon="mdi-pencil-outline" size="18" /> Editar matriz de evaluación</strong><v-spacer /><v-btn size="small" variant="tonal" color="primary" prepend-icon="mdi-link-variant" @click="openAlignment">Vinculación curricular</v-btn><v-tooltip text="Guardar cambios" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-content-save-outline" variant="text" size="small" aria-label="Guardar cambios" :disabled="!valid || !sections.length" @click="save" /></template></v-tooltip><v-btn icon="mdi-close" size="small" variant="text" aria-label="Cerrar editor" @click="emit('cancel')" /></header>
     <div class="matrix-editor-body">
       <div class="matrix-editor-global-alignment"><strong>Vinculación curricular de la prueba</strong><RubricAlignmentBadges v-if="hasCurricularAlignment(alignment)" :alignment="alignment" /><span v-else>Sin vinculación global</span></div>
       <p v-if="!alignment && hasLegacyAlignments" class="matrix-editor-hint">Esta prueba conserva vinculaciones antiguas por logro. Al elegir una vinculación global, esta tendrá prioridad.</p>

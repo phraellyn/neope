@@ -5067,7 +5067,7 @@ defineExpose({
         <v-spacer />
         <v-btn prepend-icon="mdi-restore" variant="text" size="small" :disabled="isCompiling || isSaving" @click="regenerateFinalCode">Regenerar desde los datos</v-btn>
         <v-btn prepend-icon="mdi-file-replace-outline" variant="text" size="small" :disabled="isCompiling || isSaving || !currentTemplateAvailable" :title="currentTemplateAvailable ? 'Actualizar a la plantilla actual conservando el contenido' : 'La plantilla original ya no está disponible'" @click="updateDocumentTemplate">Actualizar plantilla</v-btn>
-        <v-btn prepend-icon="mdi-content-save-outline" variant="tonal" size="small" :loading="isSaving" :disabled="isCompiling" @click="saveEditingFinalCode">Guardar documento</v-btn>
+        <v-tooltip text="Guardar documento" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-content-save-outline" variant="text" size="small" aria-label="Guardar documento" :loading="isSaving" :disabled="isCompiling" @click="saveEditingFinalCode" /></template></v-tooltip>
         <v-btn icon="mdi-close" variant="text" aria-label="Cerrar código" :disabled="isCompiling || isSaving" @click="codeEditorVisible = false" />
       </v-card-title>
       <div class="final-code-layout">

@@ -141,6 +141,7 @@ const mathConceptDeleteDialog = ref(false)
 const mathConceptDeleteTarget = ref(null)
 let mathConceptSaveRequested = false
 const calendarNotifications = ref(0)
+const calendarDialog = ref(false)
 const chatNotifications = ref(0)
 const calendarMode = ref('week')
 const shownMonth = ref(new Date())
@@ -5047,6 +5048,7 @@ async function toggleGradebookConfiguration() {
 }
 
 async function setActiveView(view) {
+  if (view === 'Calendario') { calendarDialog.value = true; return }
   if (active.value === 'Ejercicios' && exerciseView.value === 'edit' && view !== 'Ejercicios') {
     if (!confirmDiscardExerciseChanges()) return
     await cancelExerciseEdit({ force: true })
@@ -5367,7 +5369,8 @@ onBeforeUnmount(() => {
             />
           </template>
         </v-tooltip>
-        <v-btn color="primary" variant="flat" prepend-icon="mdi-content-save-outline" class="app-toolbar-primary-action mr-3" :disabled="!exerciseEditor.enunciado.trim() || isDeletingExercise || isGeneratingVariation || exerciseVisuals.busy || isCompiling || isUploadingExerciseFiles" :loading="isSavingExercise" @click="saveExercise">Guardar</v-btn>
+        <v-tooltip text="Guardar ejercicio" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-content-save-outline" variant="text" class="mr-3" aria-label="Guardar ejercicio" :disabled="!exerciseEditor.enunciado.trim() || isDeletingExercise || isGeneratingVariation || exerciseVisuals.busy || isCompiling || isUploadingExerciseFiles" :loading="isSavingExercise" @click="saveExercise" /></template></v-tooltip>
+        <v-tooltip text="Calendario" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="calendarDialog = true" /></template></v-tooltip>
       </template>
       <template v-else-if="active === 'Matemáticas'">
         <v-tooltip :text="mathConceptConfigurationMode ? 'Salir de la configuración' : 'Configurar mapa de contenidos'" location="bottom">
@@ -5390,7 +5393,7 @@ onBeforeUnmount(() => {
           <template #activator="{ props }"><v-btn v-bind="props" icon="mdi-fit-to-screen-outline" variant="text" aria-label="Centrar y encajar el mapa" @click="fitMathConceptView" /></template>
         </v-tooltip>
         <v-tooltip text="Calendario" location="bottom">
-          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="setActiveView('Calendario')" /></v-badge></template>
+          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="calendarDialog = true" /></v-badge></template>
         </v-tooltip>
         <v-tooltip text="Chat" location="bottom">
           <template #activator="{ props }"><v-badge :content="chatNotifications" :model-value="chatNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-message-text-outline" variant="text" aria-label="Chat" /></v-badge></template>
@@ -5426,8 +5429,7 @@ onBeforeUnmount(() => {
             class="rubric-toolbar-subject"
           />
           <v-spacer />
-          <v-btn color="primary" variant="flat" prepend-icon="mdi-plus" class="app-toolbar-primary-action mr-3" @click="newActiveRubric">Nueva rúbrica</v-btn>
-          <v-spacer />
+          <v-tooltip text="Nueva rúbrica" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-plus" variant="text" class="mr-6" aria-label="Nueva rúbrica" @click="newActiveRubric" /></template></v-tooltip>
         </template>
         <template v-else>
           <v-btn variant="text" prepend-icon="mdi-arrow-left" class="app-toolbar-back ml-1" :disabled="rubricWorkflow.isSaving" @click="closeActiveRubric">Rúbricas</v-btn>
@@ -5459,10 +5461,10 @@ onBeforeUnmount(() => {
           <v-tooltip v-if="rubricWorkflow.persisted" text="Eliminar rúbrica" location="bottom">
             <template #activator="{ props }"><v-btn v-bind="props" icon="mdi-delete-outline" rounded="circle" variant="text" color="error" aria-label="Eliminar rúbrica" @click="deleteActiveRubric" /></template>
           </v-tooltip>
-          <v-btn color="primary" variant="flat" prepend-icon="mdi-content-save-outline" class="app-toolbar-primary-action mr-3 ml-2" :disabled="!rubricWorkflow.canSave" :loading="rubricWorkflow.isSaving" @click="saveActiveRubric">Guardar</v-btn>
+          <v-tooltip text="Guardar rúbrica" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-content-save-outline" variant="text" class="mr-3 ml-2" aria-label="Guardar rúbrica" :disabled="!rubricWorkflow.canSave" :loading="rubricWorkflow.isSaving" @click="saveActiveRubric" /></template></v-tooltip>
         </template>
         <v-tooltip text="Calendario" location="bottom">
-          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="setActiveView('Calendario')" /></v-badge></template>
+          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="calendarDialog = true" /></v-badge></template>
         </v-tooltip>
         <v-tooltip text="Chat" location="bottom">
           <template #activator="{ props }"><v-badge :content="chatNotifications" :model-value="chatNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-message-text-outline" variant="text" aria-label="Chat" /></v-badge></template>
@@ -5470,7 +5472,7 @@ onBeforeUnmount(() => {
       </template>
       <template v-else-if="active === 'Documentos'">
         <v-btn v-if="documentsTab === 'documents' && documentWorkflow.mode !== 'library'" variant="text" prepend-icon="mdi-arrow-left" class="app-toolbar-back ml-1" :disabled="isCompilingDocument" @click="closeActiveDocument">Documentos</v-btn>
-        <v-btn-toggle :model-value="documentsTab" mandatory density="compact" class="calendar-toolbar-modes documents-toolbar-tabs" aria-label="Sección de documentos" @update:model-value="setDocumentsTab">
+        <v-btn-toggle v-if="documentsTab === 'templates' || documentWorkflow.mode === 'library'" :model-value="documentsTab" mandatory density="compact" class="calendar-toolbar-modes documents-toolbar-tabs" aria-label="Sección de documentos" @update:model-value="setDocumentsTab">
           <v-btn value="documents">Documentos</v-btn>
           <v-btn value="templates">Plantillas</v-btn>
         </v-btn-toggle>
@@ -5488,8 +5490,9 @@ onBeforeUnmount(() => {
             class="app-toolbar-search"
           />
           <v-spacer />
-          <v-btn color="primary" variant="flat" prepend-icon="mdi-plus" class="app-toolbar-primary-action mr-3" @click="newActiveDocument">Nuevo documento</v-btn>
-          <v-spacer />
+          <v-tooltip text="Nuevo documento" location="bottom">
+            <template #activator="{ props }"><v-btn v-bind="props" icon="mdi-plus" variant="text" class="mr-6" aria-label="Nuevo documento" @click="newActiveDocument" /></template>
+          </v-tooltip>
         </template>
         <template v-else-if="documentsTab === 'documents' && documentWorkflow.mode === 'viewer'">
           <v-spacer />
@@ -5504,15 +5507,7 @@ onBeforeUnmount(() => {
             <template #activator="{ props }"><v-btn v-bind="props" icon="mdi-refresh" variant="text" color="primary" aria-label="Recompilar documento" :loading="isCompilingDocument" @click="compileActiveDocument" /></template>
           </v-tooltip>
           <template v-if="documentWorkflow.step === (documentWorkflow.totalSteps || 3)">
-            <v-btn
-              color="primary"
-              variant="flat"
-              prepend-icon="mdi-content-save-outline"
-              class="app-toolbar-primary-action mr-3 ml-2"
-              :disabled="!documentWorkflow.canSave"
-              :loading="documentWorkflow.isSaving"
-              @click="saveActiveDocument"
-            >Guardar</v-btn>
+            <v-tooltip text="Guardar documento" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-content-save-outline" variant="text" class="mr-3 ml-2" aria-label="Guardar documento" :disabled="!documentWorkflow.canSave" :loading="documentWorkflow.isSaving" @click="saveActiveDocument" /></template></v-tooltip>
           </template>
         </template>
         <template v-else>
@@ -5520,10 +5515,10 @@ onBeforeUnmount(() => {
           <v-btn variant="text" prepend-icon="mdi-upload-outline" class="ml-2" @click="chooseTemplateFile">Importar .tex</v-btn>
           <v-spacer />
           <v-btn v-if="selectedTemplate" color="error" variant="text" prepend-icon="mdi-delete-outline" :loading="isSavingTemplate" @click="removeTemplate">Eliminar</v-btn>
-          <v-btn v-if="isEditingTemplate" color="primary" variant="flat" prepend-icon="mdi-content-save-outline" class="app-toolbar-primary-action mr-3 ml-2" :disabled="!templateEditor.nombre.trim() || !templateEditor.codigo.trim()" :loading="isSavingTemplate" @click="saveTemplate">Guardar</v-btn>
+          <v-tooltip v-if="isEditingTemplate" text="Guardar plantilla" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-content-save-outline" variant="text" class="mr-3 ml-2" aria-label="Guardar plantilla" :disabled="!templateEditor.nombre.trim() || !templateEditor.codigo.trim()" :loading="isSavingTemplate" @click="saveTemplate" /></template></v-tooltip>
         </template>
         <v-tooltip text="Calendario" location="bottom">
-          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="setActiveView('Calendario')" /></v-badge></template>
+          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="calendarDialog = true" /></v-badge></template>
         </v-tooltip>
         <v-tooltip text="Chat" location="bottom">
           <template #activator="{ props }"><v-badge :content="chatNotifications" :model-value="chatNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-message-text-outline" variant="text" aria-label="Chat" /></v-badge></template>
@@ -5538,6 +5533,7 @@ onBeforeUnmount(() => {
               <v-btn v-bind="props" icon="mdi-cog-outline" rounded="circle" :color="studentDetailConfigurationMode ? 'primary' : undefined" :variant="studentDetailConfigurationMode ? 'tonal' : 'text'" class="mr-2" aria-label="Configurar datos del alumno" @click="toggleStudentDetailConfiguration" />
             </template>
           </v-tooltip>
+          <v-tooltip text="Calendario" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="calendarDialog = true" /></template></v-tooltip>
         </template>
         <template v-else>
         <v-tooltip v-if="groupView === 'evaluation' || groupView === 'classroom'" :text="gradebookConfigurationMode ? 'Finalizar y guardar configuración' : 'Configurar cuaderno'" location="bottom">
@@ -5615,35 +5611,12 @@ onBeforeUnmount(() => {
           </template>
         </v-tooltip>
         <v-tooltip text="Calendario" location="bottom">
-          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="setActiveView('Calendario')" /></v-badge></template>
+          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="calendarDialog = true" /></v-badge></template>
         </v-tooltip>
         <v-tooltip text="Chat" location="bottom">
           <template #activator="{ props }"><v-badge :content="chatNotifications" :model-value="chatNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-message-text-outline" variant="text" aria-label="Chat" /></v-badge></template>
         </v-tooltip>
         </template>
-      </template>
-      <template v-else-if="active === 'Calendario'">
-        <v-tooltip :text="calendarMode === 'week' ? 'Configurar horario semanal' : calendarMode === 'year' ? 'Configurar calendario escolar' : 'Configuración disponible en la vista semanal y de curso'" location="bottom">
-          <template #activator="{ props }">
-            <v-btn v-bind="props" icon="mdi-cog-outline" rounded="circle" class="ml-2" :disabled="calendarMode === 'month'" :color="(scheduleConfigMode || courseCalendarConfigMode) ? 'primary' : undefined" :variant="(scheduleConfigMode || courseCalendarConfigMode) ? 'tonal' : 'text'" :aria-label="calendarMode === 'year' ? 'Configurar calendario escolar' : 'Configurar horario semanal'" @click="toggleCalendarConfiguration" />
-          </template>
-        </v-tooltip>
-        <v-btn icon="mdi-chevron-left" variant="text" aria-label="Periodo anterior" @click="changeMonth(-1)" />
-        <div class="calendar-toolbar-title">{{ calendarTitle }}</div>
-        <v-btn icon="mdi-chevron-right" variant="text" aria-label="Periodo siguiente" @click="changeMonth(1)" />
-        <v-spacer />
-        <v-btn-toggle :model-value="calendarMode" mandatory density="compact" class="calendar-toolbar-modes" aria-label="Modo de calendario" @update:model-value="setCalendarMode">
-          <v-btn value="week">Semana</v-btn>
-          <v-btn value="month">Mes</v-btn>
-          <v-btn value="year">Curso</v-btn>
-        </v-btn-toggle>
-        <v-spacer />
-        <v-tooltip text="Calendario" location="bottom">
-          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" disabled icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" /></v-badge></template>
-        </v-tooltip>
-        <v-tooltip text="Chat" location="bottom">
-          <template #activator="{ props }"><v-badge :content="chatNotifications" :model-value="chatNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-message-text-outline" variant="text" aria-label="Chat" /></v-badge></template>
-        </v-tooltip>
       </template>
       <template v-else-if="active === 'Perfil'">
         <v-btn variant="text" prepend-icon="mdi-arrow-left" class="app-toolbar-back ml-1" @click="setActiveView('Ejercicios')">Volver</v-btn>
@@ -5651,7 +5624,7 @@ onBeforeUnmount(() => {
         <v-btn v-if="teacherProfileTab === 'professional'" color="primary" variant="flat" prepend-icon="mdi-plus" class="app-toolbar-primary-action mr-3" @click="addTeacherCenter">Nuevo centro</v-btn>
         <v-btn v-else color="primary" variant="flat" prepend-icon="mdi-plus" class="app-toolbar-primary-action mr-3" @click="addTeacherAiModel">Nuevo modelo</v-btn>
         <v-tooltip text="Calendario" location="bottom">
-          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="setActiveView('Calendario')" /></v-badge></template>
+          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="calendarDialog = true" /></v-badge></template>
         </v-tooltip>
         <v-tooltip text="Chat" location="bottom">
           <template #activator="{ props }"><v-badge :content="chatNotifications" :model-value="chatNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-message-text-outline" variant="text" aria-label="Chat" /></v-badge></template>
@@ -5697,7 +5670,7 @@ onBeforeUnmount(() => {
           <template #activator="{ props }"><v-btn v-bind="props" icon="mdi-plus" variant="text" class="mr-6" aria-label="Nuevo ejercicio" @click="openNewExercise" /></template>
         </v-tooltip>
         <v-tooltip text="Calendario" location="bottom">
-          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="setActiveView('Calendario')" /></v-badge></template>
+          <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="calendarDialog = true" /></v-badge></template>
         </v-tooltip>
         <v-tooltip text="Chat" location="bottom">
           <template #activator="{ props }"><v-badge :content="chatNotifications" :model-value="chatNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-message-text-outline" variant="text" aria-label="Chat" /></v-badge></template>
@@ -5718,7 +5691,7 @@ onBeforeUnmount(() => {
     </v-app-bar>
 
     <v-main>
-      <div class="page-shell" :class="{ 'page-shell-mathematics': active === 'Matemáticas', 'page-shell-rubrics': active === 'Rúbricas', 'page-shell-exercise-search': active === 'Ejercicios' && exerciseView === 'search', 'page-shell-exercise-edit': active === 'Ejercicios' && exerciseView === 'edit', 'page-shell-documents': active === 'Documentos', 'page-shell-documents-templates': active === 'Documentos' && documentsTab === 'templates', 'page-shell-gradebook': active === 'Grupo', 'page-shell-calendar': active === 'Calendario', 'page-shell-profile': active === 'Perfil' }">
+      <div class="page-shell" :class="{ 'page-shell-mathematics': active === 'Matemáticas', 'page-shell-rubrics': active === 'Rúbricas', 'page-shell-exercise-search': active === 'Ejercicios' && exerciseView === 'search', 'page-shell-exercise-edit': active === 'Ejercicios' && exerciseView === 'edit', 'page-shell-documents': active === 'Documentos', 'page-shell-documents-templates': active === 'Documentos' && documentsTab === 'templates', 'page-shell-gradebook': active === 'Grupo', 'page-shell-profile': active === 'Perfil' }">
         <section v-if="active === 'Matemáticas'" class="mathematics-page">
           <div v-if="isLoadingMathConcepts" class="math-concepts-loading"><v-progress-circular indeterminate color="primary" /><span>Cargando mapa de conceptos…</span></div>
           <MathConceptMap
@@ -5842,14 +5815,7 @@ onBeforeUnmount(() => {
                 <strong>Modelos disponibles</strong>
                 <p>El identificador debe coincidir exactamente con el publicado por OpenRouter, por ejemplo <code>google/gemini-3.8-flash</code>.</p>
               </div>
-              <v-btn
-                color="primary"
-                variant="flat"
-                prepend-icon="mdi-content-save-outline"
-                :disabled="!teacherModelsValid"
-                :loading="isSavingTeacherProfile"
-                @click="saveTeacherAiModels"
-              >Guardar modelos</v-btn>
+              <v-tooltip text="Guardar modelos" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-content-save-outline" variant="text" aria-label="Guardar modelos" :disabled="!teacherModelsValid" :loading="isSavingTeacherProfile" @click="saveTeacherAiModels" /></template></v-tooltip>
             </header>
             <div v-if="teacherProfile.modelos?.length" class="teacher-models-list">
               <v-card v-for="(model, index) in teacherProfile.modelos" :key="model.id" variant="outlined" class="teacher-model-card">
@@ -6308,7 +6274,27 @@ onBeforeUnmount(() => {
           <div v-else class="gradebook-empty">Selecciona un grupo en el panel izquierdo.</div>
         </section>
 
-        <section v-else class="calendar-workspace">
+
+      </div>
+    </v-main>
+
+    <v-dialog v-model="calendarDialog" max-width="1600" width="96vw" height="94dvh" aria-label="Calendario">
+      <v-card class="calendar-dialog-card">
+        <header class="calendar-dialog-toolbar">
+          <v-tooltip :text="calendarMode === 'week' ? 'Configurar horario semanal' : calendarMode === 'year' ? 'Configurar calendario escolar' : 'Configuración disponible en la vista semanal y de curso'" location="bottom">
+            <template #activator="{ props }"><v-btn v-bind="props" icon="mdi-cog-outline" variant="text" :disabled="calendarMode === 'month'" :color="(scheduleConfigMode || courseCalendarConfigMode) ? 'primary' : undefined" :aria-label="calendarMode === 'year' ? 'Configurar calendario escolar' : 'Configurar horario semanal'" @click="toggleCalendarConfiguration" /></template>
+          </v-tooltip>
+          <v-btn icon="mdi-chevron-left" variant="text" aria-label="Periodo anterior" @click="changeMonth(-1)" />
+          <div class="calendar-toolbar-title">{{ calendarTitle }}</div>
+          <v-btn icon="mdi-chevron-right" variant="text" aria-label="Periodo siguiente" @click="changeMonth(1)" />
+          <v-spacer />
+          <v-btn-toggle :model-value="calendarMode" mandatory density="compact" class="calendar-toolbar-modes" aria-label="Modo de calendario" @update:model-value="setCalendarMode">
+            <v-btn value="week">Semana</v-btn><v-btn value="month">Mes</v-btn><v-btn value="year">Curso</v-btn>
+          </v-btn-toggle>
+          <v-spacer />
+          <v-btn icon="mdi-close" variant="text" aria-label="Cerrar calendario" @click="calendarDialog = false" />
+        </header>
+        <section class="calendar-workspace" aria-label="Calendario">
           <div v-if="calendarMode === 'month'" class="calendar-grid" :style="{ '--calendar-weeks': calendarDays.length / 7 }">
             <div v-for="day in ['L', 'M', 'X', 'J', 'V', 'S', 'D']" :key="day" class="calendar-weekday">{{ day }}</div>
             <div v-for="(day, index) in calendarDays" :key="index" class="calendar-day" :class="{ 'calendar-day-empty': !day, 'calendar-day-today': isToday(day), 'calendar-weekend': index % 7 >= 5 }" :style="day ? { backgroundColor: displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))?.color } : undefined">
@@ -6456,8 +6442,8 @@ onBeforeUnmount(() => {
             </section>
           </div>
         </section>
-      </div>
-    </v-main>
+      </v-card>
+    </v-dialog>
 
     <v-dialog v-model="exerciseSearchCurriculumDialog" max-width="1120" height="min(820px, 88vh)">
       <v-card class="exercise-filter-dialog">
