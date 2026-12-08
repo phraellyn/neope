@@ -27,7 +27,7 @@ import { hasPublishedExerciseVersion, matchesExerciseStatusFilters } from '../ut
 import { trainingReadiness } from '../../functions/studentTrainingLogic'
 import { exerciseReadinessSummary } from '../utils/exerciseReadinessSummary'
 import { normalizeAlignedLineBreaks, normalizeDisplayMathDelimiters } from '../utils/latexNormalization'
-import { appendShortAnswers, canonicalFieldKey, ensureShortAnswerTikzCompatibility, ensureTikzPaddingCompatibility, isInternalTemplate, migrateDocumentTemplate, readDocumentTemplate, renderTemplateWrapper, splitFinalDocumentCode, templateHeader, upgradeExerciseCollectionHeader } from '../utils/documentTemplate'
+import { appendShortAnswers, canonicalFieldKey, ensureShortAnswerTikzCompatibility, ensureTikzPaddingCompatibility, isInternalTemplate, migrateDocumentTemplate, readDocumentTemplate, renderTemplateWrapper, splitFinalDocumentCode, templateHeader, upgradeExerciseCollectionHeader, upgradeExerciseParagraphSpacing } from '../utils/documentTemplate'
 import { documentSourceContent, editableDocumentParts, repairNestedLegacyDocument } from '../utils/latexDocumentSource'
 import { compilerDocumentSource, diagnoseLatexStructure, parseLatexDiagnostics } from '../utils/latexDiagnostics'
 import { graphicReferences, imageReferenceName, replaceGraphicReference, versionImageFiles, exerciseImageAssets } from '../utils/exerciseImages'
@@ -688,7 +688,7 @@ const documentTemplates = computed(() => {
     let metadata
     let adapted
     try {
-      adapted = upgradeExerciseCollectionHeader(template, standardExerciseTemplate)
+      adapted = upgradeExerciseParagraphSpacing(upgradeExerciseCollectionHeader(template, standardExerciseTemplate))
       const converted = migrateDocumentTemplate(adapted)
       metadata = readDocumentTemplate(converted.codigo, parseLegacyTemplateMetadata(converted.codigo))
     } catch (error) {
@@ -995,9 +995,9 @@ const requiredFieldsComplete = computed(() => Boolean(selectedTemplate.value)
   && selectedTemplates.value.length > 0
   && unifiedFields.value.every((field) => field.required === false || field.type === 'checkbox' || String(fieldValues[field.key] ?? '').trim())
   && assessmentFieldsComplete.value)
-const canContinue = computed(() => {
-  if (currentStep.value === 1) return requiredFieldsComplete.value
-  if (currentStep.value === 2) {
+function stepComplete(step) {
+  if (step === 1) return requiredFieldsComplete.value
+  if (step === 2) {
     const type = documentContent.value.source.type
     if (type === DOCUMENT_CONTENT_SOURCE_TYPES.EXERCISE_BANK) return selectedExercises.value.length > 0
     if (type === DOCUMENT_CONTENT_SOURCE_TYPES.LATEX) return Boolean(sourceLatexCode.value.trim()) || selectedTemplates.value.every((template) => template.metadata.allowEmptyContent === true)
@@ -1006,9 +1006,15 @@ const canContinue = computed(() => {
     }
     return Boolean(documentCurriculum.value.subjectId && documentCurriculum.value.conceptIds?.length)
   }
-  if (currentStep.value === 3) return previewDocuments.value.length > 0
+  if (step === 3) return previewDocuments.value.length > 0
   return false
-})
+}
+const canContinue = computed(() => stepComplete(currentStep.value))
+function canAccessStep(step) {
+  if (!Number.isInteger(step) || step < 1 || step > lastStep.value || isCompiling.value || isSaving.value || isGeneratingContent.value || documentVariation.state.busy) return false
+  if (step <= currentStep.value) return true
+  return steps.value.filter((item) => item.number < step).every((item) => stepComplete(item.number))
+}
 const contentCanGenerate = computed(() => {
   const type = documentContent.value.source.type
   if (type === DOCUMENT_CONTENT_SOURCE_TYPES.EXERCISE_BANK) return selectedExercises.value.length > 0
@@ -3485,19 +3491,13 @@ function prepareGeneratedDocument() {
 }
 
 async function nextStep() {
-  if (!canContinue.value || currentStep.value >= lastStep.value) return
-  currentStep.value += 1
-  maxVisitedStep.value = Math.max(maxVisitedStep.value, currentStep.value)
-  if (currentStep.value === lastStep.value) {
-    prepareGeneratedDocument()
-    documentCodeNeedsRegeneration.value = false
-    await compileDocument()
-  }
+  await goToVisitedStep(currentStep.value + 1)
 }
 
 async function goToVisitedStep(step) {
-  if (step > maxVisitedStep.value || step === currentStep.value) return
+  if (step === currentStep.value || !canAccessStep(step)) return
   currentStep.value = step
+  maxVisitedStep.value = Math.max(maxVisitedStep.value, step)
   if (step === lastStep.value) {
     prepareGeneratedDocument()
     documentCodeNeedsRegeneration.value = false
@@ -3732,6 +3732,10 @@ function documentCardGroup(documentData) {
   if (!group || normalizeName(group).replace(/\s/g, '').startsWith(normalizeName(level).replace(/\s/g, ''))) return group || level
   return `${level} · ${group}`
 }
+
+const toolbarDocument = computed(() => mode.value === 'viewer' && viewedDocument.value
+  ? viewedDocument.value
+  : { campos: fieldValues, curriculum: documentCurriculum.value, groupContext: creationContext.value, plantilla: selectedTemplate.value })
 
 function documentCardDate(documentData) {
   return formatDocumentDate(documentData.campos?.date || documentData.campos?.fecha || documentData.programming?.date || '')
@@ -4261,7 +4265,13 @@ defineExpose({
 <template>
   <div class="document-creator">
     <v-alert v-if="draftError && mode !== 'library'" type="error" variant="tonal" density="compact" closable @click:close="draftError = ''">{{ draftError }}</v-alert>
-    <div v-if="mode !== 'library' && selectedTemplates.length" class="d-flex justify-end mb-3">
+    <div v-if="mode !== 'library' && selectedTemplates.length" class="document-viewer-heading">
+      <div class="document-viewer-identity">
+        <span class="document-viewer-title" :title="documentCardTitle(toolbarDocument)">{{ documentCardTitle(toolbarDocument) }}</span>
+        <span class="document-viewer-separator" aria-hidden="true">|</span>
+        <span :title="documentCardGroup(toolbarDocument)">{{ documentCardGroup(toolbarDocument) }}</span>
+      </div>
+      <v-spacer />
       <v-btn prepend-icon="mdi-auto-fix" variant="tonal" color="primary" :disabled="isCompiling || isSaving || isGeneratingContent || documentVariation.state.busy" @click="openDocumentVariation()">IA: crear una copia</v-btn>
     </div>
     <DocumentVariationDialog :controller="documentVariation" :models="aiModelOptions" :model="documentAiModel" @update:model="documentAiModel = $event" />
@@ -4429,7 +4439,7 @@ defineExpose({
     <section v-else class="document-workflow">
       <ol class="document-stepper" :style="{ '--document-step-count': steps.length }" aria-label="Proceso de creación del documento">
           <li v-for="step in steps" :key="step.number" :class="{ active: currentStep === step.number, complete: currentStep > step.number }">
-          <button type="button" :disabled="step.number > maxVisitedStep" @click="goToVisitedStep(step.number)">
+          <button type="button" :disabled="!canAccessStep(step.number)" @click="goToVisitedStep(step.number)">
             <span class="document-step-number"><v-icon v-if="currentStep > step.number" icon="mdi-check" size="16" /><span v-else>{{ step.number }}</span></span>
             <span class="document-step-title">{{ step.title }}</span>
           </button>
@@ -5121,8 +5131,8 @@ defineExpose({
 .final-code-error { max-height: 180px; overflow: auto; padding: 8px 12px; background: #fff0f0; }
 .final-code-error pre { white-space: pre-wrap; font-size: .75rem; }
 @media (max-width: 760px) { .final-code-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); } }
-.document-creator { width: 100%; height: 100%; min-height: 0; overflow: hidden; background: #f4f7fb; }
-.document-library { position: relative; width: 100%; height: 100%; overflow: auto; padding: 10px; }
+.document-creator { display:flex; flex-direction:column; width: 100%; height: 100%; min-height: 0; overflow: hidden; background: #f4f7fb; }
+.document-library { position: relative; flex:1 1 0; width: 100%; min-height:0; overflow: auto; padding: 10px; }
 .document-utilities { position: sticky; z-index: 2; top: -10px; margin: -10px -10px 12px; padding: 10px; background: #f2f6fb; box-shadow: 0 4px 9px rgba(33, 64, 103, .08); }
 .document-utilities-grid { display: flex; gap: 12px; overflow-x: auto; padding: 1px 1px 4px; }
 .document-utility-card { flex: 0 0 160px; height: 220px; }
@@ -5159,10 +5169,10 @@ defineExpose({
 .document-library-empty { display: flex; width: 100%; height: 100%; align-items: center; justify-content: center; flex-direction: column; gap: 10px; color: #70839b; text-align: center; }
 .document-library-empty strong { color: #34577f; }
 .document-library-empty span { font-size: .78rem; }
-.document-viewer { width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+.document-viewer { flex:1 1 0; width: 100%; min-height: 0; overflow: hidden; }
 .document-viewer-layout { display: grid; width: 100%; height: 100%; min-height: 0; grid-template-columns: minmax(180px, 1fr) minmax(0, 3fr); overflow: hidden; }
 
-.document-workflow { display: grid; width: 100%; height: 100%; min-height: 0; grid-template-rows: 76px minmax(0, 1fr); overflow: hidden; }
+.document-workflow { display: grid; flex:1 1 0; width: 100%; min-height: 0; grid-template-rows: 76px minmax(0, 1fr); overflow: hidden; }
 .document-stepper { display: grid; grid-template-columns: repeat(var(--document-step-count, 3), minmax(0, 1fr)); margin: 0; padding: 0 8%; border-bottom: 1px solid #d7e1ed; background: #fff; list-style: none; }
 .document-stepper li { position: relative; display: flex; align-items: center; justify-content: center; }
 .document-stepper li:not(:last-child)::after { position: absolute; z-index: 0; top: 31px; right: -50%; width: 100%; height: 2px; background: #dbe4ef; content: ''; }
@@ -5177,7 +5187,7 @@ defineExpose({
 .document-stepper li.complete .document-step-number { border-color: #6b94c9; background: #e6effa; color: #315f97; }
 .document-step-content { min-width: 0; min-height: 0; overflow: hidden; }
 
-.document-template-step { display: grid; width: 100%; height: 100%; min-height: 0; grid-template-columns: minmax(0, 1.35fr) minmax(220px, .8fr) minmax(280px, 1fr); overflow: hidden; }
+.document-template-step { display: grid; width: 100%; height: 100%; min-height: 0; grid-template-columns: minmax(0, 1.35fr) minmax(220px, .8fr) minmax(280px, 1fr); grid-template-rows:minmax(0, 1fr); overflow: hidden; }
 .document-template-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); align-content: start; gap: 12px; padding: 14px; overflow: auto; }
 .document-template-empty { display: flex; min-height: 220px; align-items: center; justify-content: center; grid-column: 1 / -1; flex-direction: column; gap: 9px; padding: 30px; border: 1px dashed #cfdbea; border-radius: 16px; background: rgba(255, 255, 255, .65); color: #71859d; text-align: center; }
 .document-template-empty strong { color: #385b82; }
@@ -5197,13 +5207,13 @@ defineExpose({
 .document-template-queue-card strong { overflow: hidden; color: #31557e; font-size: .76rem; text-overflow: ellipsis; white-space: nowrap; }
 .document-template-queue-card span { overflow: hidden; color: #7c8da2; font-size: .65rem; text-overflow: ellipsis; white-space: nowrap; }
 .document-template-queue-empty { display: flex; min-height: 150px; align-items: center; justify-content: center; flex-direction: column; gap: 8px; padding: 18px; border: 1px dashed #bfd0e4; border-radius: 12px; color: #7d8fa5; font-size: .72rem; text-align: center; }
-.document-fields-pane { display: flex; min-height: 0; align-items: stretch; justify-content: flex-start; flex-direction: column; gap: 12px; padding: 18px; border-left: 1px solid #d8e2ed; overflow: auto; background: #fff; }
+.document-fields-pane { display: flex; min-width:0; min-height: 0; align-items: stretch; justify-content: flex-start; flex-direction: column; gap: 12px; padding: 18px 18px 24px; border-left: 1px solid #d8e2ed; overflow-y: auto; overscroll-behavior:contain; background: #fff; }
 .document-fields-pane :deep(.v-input) { flex: 0 0 auto; }
 .document-fields-pane.empty { align-items: center; justify-content: center; color: #7d8fa5; text-align: center; font-size: .78rem; }
 .document-fields-heading { display: flex; align-items: center; gap: 10px; margin-bottom: 5px; color: #315981; }
 .document-fields-heading div { display: flex; flex-direction: column; }
 .document-fields-heading span { color: #7e8fa4; font-size: .69rem; }
-.document-assessment-fields { display: grid; gap: 10px; margin-top: 4px; padding-top: 12px; border-top: 1px solid #dbe4ef; }
+.document-assessment-fields { display: grid; flex:0 0 auto; gap: 10px; margin-top: 4px; padding-top: 12px; border-top: 1px solid #dbe4ef; }
 .document-evaluable-toggle { display: flex; width: 100%; min-height: 48px; align-items: center; gap: 10px; padding: 7px 10px; border: 1px solid #ccd8e6; border-radius: 10px; outline: 0; background: #f7f9fc; color: #708299; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease, color .15s ease; }
 .document-evaluable-toggle span { display: flex; min-width: 0; flex-direction: column; }
 .document-evaluable-toggle strong { font-size: .75rem; }
@@ -5211,6 +5221,11 @@ defineExpose({
 .document-evaluable-toggle.active { border-color: #3f72b7; background: #e9f1fb; color: #315f97; }
 .document-evaluable-toggle:focus-visible { box-shadow: 0 0 0 3px rgba(63,114,183,.18); }
 
+.document-viewer-heading { display:flex; flex:0 0 auto; align-items:center; gap:12px; min-width:0; min-height:54px; padding:7px 12px; }
+.document-viewer-identity { display:flex; align-items:center; gap:10px; min-width:0; color:#315f96; }
+.document-viewer-identity span { flex:0 1 auto; overflow:hidden; color:#71839a; font-size:.75rem; font-weight:400; text-overflow:ellipsis; white-space:nowrap; }
+.document-viewer-identity .document-viewer-title { color:#315f96; font-size:.9rem; }
+.document-viewer-identity .document-viewer-separator { flex:0 0 auto; }
 .document-content-step { display: grid; width: 100%; height: 100%; min-height: 0; grid-template-rows: 52px minmax(0, 1fr); overflow: hidden; }
 .document-content-toolbar { display: flex; min-width: 0; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid #d7e1ed; background: #fff; }
 .document-ai-model { flex: 0 1 230px; max-width: 230px; min-width: 170px; }

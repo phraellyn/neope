@@ -11,6 +11,10 @@
 % neope:tool {"id":"salto-columna","label":"Salto de columna","description":"Pasa el siguiente ejercicio o las soluciones a la siguiente columna.","icon":"mdi-view-column-outline","behavior":"column-break","code":"\\columnbreak"}
 
 \documentclass[a4paper,twoside,fleqn,dvipsnames]{book}
+% neope:exercise-paragraph-spacing
+\usepackage{etoolbox}
+\setlength{\parskip}{2mm}
+\AtBeginEnvironment{center}{\setlength{\topsep}{0pt}\setlength{\partopsep}{0pt}}
 \pagestyle{empty}
 
 \hoffset=-1in

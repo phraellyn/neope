@@ -1,6 +1,6 @@
 <script setup>
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { isInternalTemplate, migrateDocumentTemplate, readDocumentTemplate } from './utils/documentTemplate'
+import { isInternalTemplate, migrateDocumentTemplate, readDocumentTemplate, upgradeExerciseParagraphSpacing } from './utils/documentTemplate'
 import { updateDocumentAssessmentStructure } from './utils/documentAssessmentPlacement'
 import {
   collection,
@@ -79,6 +79,8 @@ import { exerciseReadinessSummary } from './utils/exerciseReadinessSummary'
 import { mergeGeneratedExercise } from './utils/mergeGeneratedExercise'
 import { hasPublishedExerciseVersion, matchesExerciseStatusFilters } from './utils/exerciseSearchFilters'
 import ExerciseStatusFilters from './components/ExerciseStatusFilters.vue'
+import ExerciseSortControls from './components/ExerciseSortControls.vue'
+import { sortExercises } from './utils/exerciseSort'
 import { mergeExercisePage, nextExerciseResultTarget, putExerciseFirst, shouldLoadNextExercisePage } from './utils/exerciseListUpdates'
 import { showAppErrorToast } from './composables/useAppErrorToast'
 import {
@@ -105,6 +107,7 @@ import {
   parseExerciseLatex,
   pdfReferenceUrl,
   pdfReferenceAspectRatio,
+  updateExerciseConceptSelection,
 } from './utils/exerciseStructure'
 import {
   compactExerciseConceptLabel,
@@ -194,6 +197,8 @@ const exerciseSearchCurriculum = ref(emptyCurriculum())
 const exerciseSearchCompleteness = ref('all')
 const exerciseSearchPublication = ref('all')
 const exerciseSearchSolution = ref('all')
+const exerciseSortMode = ref('')
+const exerciseSortLoadFailed = ref(false)
 const appliedExerciseStatus = reactive({ completeness: 'all', publication: 'all', solution: 'all', competencial: false })
 let exerciseStatusApplyFrame = 0
 let exerciseStatusApplyTimer = 0
@@ -228,6 +233,7 @@ const exerciseSourceInput = ref(null)
 const isUploadingExerciseFiles = ref(false)
 const exerciseFilesDragging = ref(false)
 const exerciseSourceDialog = ref(false)
+const exerciseSourceInstructions = ref('')
 const isGeneratingExerciseFromFiles = ref(false)
 const exerciseSourceOptions = reactive({
   transcribeLatex: true,
@@ -448,7 +454,7 @@ const academicMonths = computed(() => {
 const filteredExercises = computed(() => {
   const search = String(exerciseSearchQuery.value || '').trim().toLocaleLowerCase('es')
   const terminalFilterIds = terminalConceptIds(JSON.parse(exerciseSearchConceptKey.value))
-  return exercises.value.filter((exercise) => {
+  const matches = exercises.value.filter((exercise) => {
     const matchesSearch = !search
       || exerciseStatementText(exercise).toLocaleLowerCase('es').includes(search)
     if (!matchesSearch) return false
@@ -466,8 +472,10 @@ const filteredExercises = computed(() => {
     }
     return true
   })
+  return sortExercises(matches, exerciseSortMode.value, searchExerciseVersionIndex)
 })
 const visibleFilteredExercises = computed(() => filteredExercises.value.slice(0, exerciseResultTarget.value))
+const filteredVariantCount = computed(() => filteredExercises.value.reduce((sum, exercise) => sum + (Array.isArray(exercise.variaciones) ? exercise.variaciones.length : 0), 0))
 const hasMoreExerciseResults = computed(() => hasMoreExercises.value || filteredExercises.value.length > exerciseResultTarget.value)
 const activeMathExerciseCountByConcept = computed(() => countExercisesByConcept(activeMathSubjectId.value
   ? exercises.value.filter((exercise) => exercise.curriculum.subjectId === activeMathSubjectId.value)
@@ -2103,6 +2111,7 @@ async function loadExercises({ reset = false } = {}) {
   if (reset) {
     isLoadingExercises.value = true
     exercisesError.value = ''
+    exerciseSortLoadFailed.value = false
     lastExerciseDocument = null
     hasMoreExercises.value = true
   } else {
@@ -2110,7 +2119,8 @@ async function loadExercises({ reset = false } = {}) {
   }
   let loaded = false
   try {
-    const constraints = [orderBy(documentId()), firestoreLimit(exerciseBatchSize)]
+    const batchSize = !reset && active.value === 'Ejercicios' && exerciseView.value === 'search' ? 100 : exerciseBatchSize
+    const constraints = [orderBy(documentId()), firestoreLimit(batchSize)]
     if (lastExerciseDocument) constraints.splice(1, 0, startAfter(lastExerciseDocument))
     const snapshot = await runTeacherReadWithAuthRetry(
       sessionUid,
@@ -2121,10 +2131,11 @@ async function loadExercises({ reset = false } = {}) {
     const protectedIds = new Set([...exerciseListSavedAt].filter(([, generation]) => generation > readGeneration).map(([id]) => id))
     exercises.value = mergeExercisePage(exercises.value, loadedExercises, { reset, protectedIds })
     lastExerciseDocument = snapshot.docs.at(-1) || lastExerciseDocument
-    hasMoreExercises.value = snapshot.size === exerciseBatchSize
+    hasMoreExercises.value = snapshot.size === batchSize
     loaded = true
   } catch (error) {
     if (!isActiveTeacherSession(sessionUid)) return
+    exerciseSortLoadFailed.value = true
     exercisesError.value = reset
       ? 'No se han podido cargar los ejercicios de Firestore.'
       : 'No se han podido cargar más ejercicios de Firestore.'
@@ -2137,6 +2148,11 @@ async function loadExercises({ reset = false } = {}) {
     }
   }
 }
+
+watch(exerciseSortMode, () => { exerciseSortLoadFailed.value = false; exerciseResultTarget.value = exerciseResultBatchSize })
+watch([exerciseSortMode, hasMoreExercises, isLoadingExercises, isLoadingMoreExercises, active, exerciseView, currentTeacherId, exerciseSortLoadFailed], () => {
+  if (lastExerciseDocument && hasMoreExercises.value && !isLoadingExercises.value && !isLoadingMoreExercises.value && !exerciseSortLoadFailed.value && currentTeacherId.value && active.value === 'Ejercicios' && exerciseView.value === 'search') void loadExercises()
+})
 
 function loadNextExerciseBatch() {
   if (!currentTeacherId.value) return
@@ -2446,8 +2462,8 @@ async function loadTemplates() {
     for (const template of templates.value) {
       if (isInternalTemplate(template)) continue
       try {
-        const upgraded = migrateDocumentTemplate(template)
-        if (upgraded.migrated) {
+        const upgraded = migrateDocumentTemplate(upgradeExerciseParagraphSpacing(template))
+        if (upgraded.migrated || upgraded.codigo !== template.codigo) {
           await setDoc(doc(db, 'plantillas', template.id), { codigo: upgraded.codigo, templateFormatVersion: 2 }, { merge: true })
           template.codigo = upgraded.codigo
         }
@@ -2809,6 +2825,7 @@ function openNewExercise() {
   stopWatchingExerciseCompilation()
   selectedExerciseId.value = null
   exerciseEditor.value = emptyExercise()
+  exerciseSourceInstructions.value = ''
   newExerciseDraft.value = true
   exerciseEditorTab.value = 'code'
   exerciseContentTarget.value = null
@@ -2829,6 +2846,7 @@ function editExercise(exercise = selectedExercise.value) {
   newExerciseDraft.value = false
   selectedExerciseId.value = exercise.id
   exerciseEditor.value = normalizeExercise(exercise)
+  exerciseSourceInstructions.value = ''
   exerciseEditorTab.value = 'code'
   exerciseContentTarget.value = null
   exerciseGradingTarget.value = null
@@ -2890,33 +2908,7 @@ const exerciseContentModel = computed({
   },
   set(value) {
     const normalized = normalizeCurriculum(value)
-    const structure = activeExerciseStructure.value
-    const target = exerciseContentTarget.value
-    if (target === 'global' && structure.apartados.length) {
-      const previousCompleteConcepts = new Set(aggregateExerciseStructure(structure).contenidos)
-      const nextCompleteConcepts = new Set(normalized.conceptIds)
-      const addedConcepts = normalized.conceptIds.filter((conceptId) => !previousCompleteConcepts.has(conceptId))
-      const removedConcepts = new Set([...previousCompleteConcepts].filter((conceptId) => !nextCompleteConcepts.has(conceptId)))
-      structure.contenidosGenerales = [...new Set([
-        ...(structure.contenidosGenerales || []).filter((conceptId) => !removedConcepts.has(conceptId)),
-        ...addedConcepts,
-      ])]
-      structure.apartados.forEach((apartado) => {
-        apartado.contenidos = [...new Set([
-          ...(apartado.contenidos || []).filter((conceptId) => !removedConcepts.has(conceptId)),
-          ...addedConcepts,
-          ...structure.contenidosGenerales,
-        ])]
-      })
-    } else if (typeof target === 'number' && structure.apartados[target]) {
-      structure.apartados[target].contenidos = [...new Set([
-        ...normalized.conceptIds,
-        ...(structure.contenidosGenerales || []),
-      ])]
-    } else {
-      structure.contenidos = [...normalized.conceptIds]
-    }
-    activeExerciseVersion.value.structure = aggregateExerciseStructure(structure)
+    activeExerciseVersion.value.structure = updateExerciseConceptSelection(activeExerciseStructure.value, exerciseContentTarget.value, normalized.conceptIds)
     exerciseEditor.value.curriculum = {
       ...normalized,
       conceptIds: [...activeExerciseVersion.value.structure.contenidos],
@@ -3217,6 +3209,7 @@ async function generateExerciseFromFiles() {
       concepts: exerciseGenerationConceptCatalog(),
       subjectCatalog: mathSubjects.map((subject) => ({ id: subject.id, course: subject.course, title: subject.title })),
       generationOptions: { ...exerciseSourceOptions },
+      instructions: exerciseSourceInstructions.value.trim(),
       latex: activeExerciseCode.value,
       files: await exerciseFilesForAi(),
       latexCapabilities: {
@@ -5128,14 +5121,6 @@ function closeActiveDocument() {
   documentCreatorRef.value?.backToLibrary?.()
 }
 
-function previousDocumentStep() {
-  documentCreatorRef.value?.previous?.()
-}
-
-function nextDocumentStep() {
-  documentCreatorRef.value?.next?.()
-}
-
 function saveActiveDocument() {
   documentCreatorRef.value?.save?.()
 }
@@ -5484,6 +5469,7 @@ onBeforeUnmount(() => {
         </v-tooltip>
       </template>
       <template v-else-if="active === 'Documentos'">
+        <v-btn v-if="documentsTab === 'documents' && documentWorkflow.mode !== 'library'" variant="text" prepend-icon="mdi-arrow-left" class="app-toolbar-back ml-1" :disabled="isCompilingDocument" @click="closeActiveDocument">Documentos</v-btn>
         <v-btn-toggle :model-value="documentsTab" mandatory density="compact" class="calendar-toolbar-modes documents-toolbar-tabs" aria-label="Sección de documentos" @update:model-value="setDocumentsTab">
           <v-btn value="documents">Documentos</v-btn>
           <v-btn value="templates">Plantillas</v-btn>
@@ -5506,30 +5492,18 @@ onBeforeUnmount(() => {
           <v-spacer />
         </template>
         <template v-else-if="documentsTab === 'documents' && documentWorkflow.mode === 'viewer'">
-          <v-btn variant="text" prepend-icon="mdi-arrow-left" class="app-toolbar-back ml-1" @click="closeActiveDocument">Documentos</v-btn>
           <v-spacer />
           <span class="document-toolbar-step">Vista del documento</span>
           <v-spacer />
         </template>
         <template v-else-if="documentsTab === 'documents'">
-          <v-btn variant="text" prepend-icon="mdi-arrow-left" class="app-toolbar-back ml-1" :disabled="isCompilingDocument" @click="closeActiveDocument">Documentos</v-btn>
           <v-spacer />
           <span class="document-toolbar-step">Paso {{ documentWorkflow.step }} de {{ documentWorkflow.totalSteps || 3 }}</span>
           <v-spacer />
-          <v-btn v-if="documentWorkflow.step > 1" variant="text" prepend-icon="mdi-chevron-left" :disabled="isCompilingDocument" @click="previousDocumentStep">Anterior</v-btn>
           <v-tooltip v-if="documentWorkflow.step === (documentWorkflow.totalSteps || 3)" text="Recompilar documento" location="bottom">
             <template #activator="{ props }"><v-btn v-bind="props" icon="mdi-refresh" variant="text" color="primary" aria-label="Recompilar documento" :loading="isCompilingDocument" @click="compileActiveDocument" /></template>
           </v-tooltip>
-          <v-btn
-            v-if="documentWorkflow.step < (documentWorkflow.totalSteps || 3)"
-            color="primary"
-            variant="flat"
-            append-icon="mdi-chevron-right"
-            class="app-toolbar-primary-action mr-3 ml-2"
-            :disabled="!documentWorkflow.canContinue || isCompilingDocument"
-            @click="nextDocumentStep"
-          >Siguiente</v-btn>
-          <template v-else>
+          <template v-if="documentWorkflow.step === (documentWorkflow.totalSteps || 3)">
             <v-btn
               color="primary"
               variant="flat"
@@ -5705,6 +5679,7 @@ onBeforeUnmount(() => {
             </v-badge>
           </template>
         </v-tooltip>
+        <span v-if="active === 'Ejercicios'" class="exercise-result-count" :title="hasMoreExercises ? (exerciseSortLoadFailed ? 'Recuento incompleto: no se han podido cargar todos los ejercicios' : 'Recuento provisional: todavía se están cargando ejercicios') : 'Ejercicios que coinciden con los filtros y sus variantes'" aria-live="polite">{{ filteredExercises.length }}{{ hasMoreExercises ? '+' : '' }} <span class="exercise-result-count-label">{{ filteredExercises.length === 1 ? 'ejercicio' : 'ejercicios' }}</span><span class="exercise-result-count-separator" aria-hidden="true">|</span>{{ filteredVariantCount }}{{ hasMoreExercises ? '+' : '' }} <span class="exercise-result-count-label">{{ filteredVariantCount === 1 ? 'variante' : 'variantes' }}</span></span>
         <v-spacer v-if="active === 'Ejercicios'" />
         <input
           v-if="active === 'Ejercicios'"
@@ -5715,19 +5690,12 @@ onBeforeUnmount(() => {
           hidden
           @change="createExerciseFromSourceFiles"
         />
-        <v-btn
-          v-if="active === 'Ejercicios'"
-          color="primary"
-          variant="tonal"
-          prepend-icon="mdi-image-plus-outline"
-          class="app-toolbar-source-exercise mr-2"
-          :loading="isUploadingExerciseFiles"
-          @click="openExerciseSourcePicker"
-        >
-          Desde imagen/PDF
-        </v-btn>
-        <v-btn v-if="active === 'Ejercicios'" color="primary" variant="flat" prepend-icon="mdi-plus" class="app-toolbar-primary-action app-toolbar-new-exercise mr-2" @click="openNewExercise">Nuevo ejercicio</v-btn>
-        <v-spacer v-if="active === 'Ejercicios'" />
+        <v-tooltip v-if="active === 'Ejercicios'" text="Crear desde imagen o PDF" location="bottom">
+          <template #activator="{ props }"><v-btn v-bind="props" icon="mdi-image-plus-outline" variant="text" class="mr-1" :loading="isUploadingExerciseFiles" aria-label="Crear ejercicio desde imagen o PDF" @click="openExerciseSourcePicker" /></template>
+        </v-tooltip>
+        <v-tooltip v-if="active === 'Ejercicios'" text="Nuevo ejercicio" location="bottom">
+          <template #activator="{ props }"><v-btn v-bind="props" icon="mdi-plus" variant="text" class="mr-6" aria-label="Nuevo ejercicio" @click="openNewExercise" /></template>
+        </v-tooltip>
         <v-tooltip text="Calendario" location="bottom">
           <template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="setActiveView('Calendario')" /></v-badge></template>
         </v-tooltip>
@@ -5913,6 +5881,7 @@ onBeforeUnmount(() => {
         </section>
         <section v-else-if="active === 'Ejercicios'" class="exercises-page">
           <template v-if="exerciseView === 'search'">
+            <div v-if="exerciseSortMode && hasMoreExercises && !isLoadingExercises" class="exercise-sort-loading" role="status">{{ exerciseSortLoadFailed ? 'No se ha podido completar la carga para ordenar todos los ejercicios.' : 'Cargando ejercicios para completar la ordenación…' }}</div>
             <div v-if="isLoadingExercises" class="exercise-grid-empty"><v-progress-circular indeterminate color="primary" /><span>Cargando ejercicios…</span></div>
             <MasonryGrid v-else-if="visibleFilteredExercises.length" :items="visibleFilteredExercises" :item-key="(exercise) => exercise.id" class="exercise-results-grid">
               <template #default="{ item: exercise }">
@@ -6507,6 +6476,7 @@ onBeforeUnmount(() => {
           >
             <template #tools>
               <ExerciseStatusFilters v-model:completeness="exerciseSearchCompleteness" v-model:publication="exerciseSearchPublication" v-model:solution="exerciseSearchSolution" />
+              <ExerciseSortControls v-model="exerciseSortMode" />
             </template>
           </ExerciseCurriculumPicker>
         </v-card-text>
@@ -6553,6 +6523,7 @@ onBeforeUnmount(() => {
             <v-checkbox v-model="exerciseSourceOptions.inferCompetencial" label="Detectar si es competencial" hide-details density="compact" />
             <v-checkbox v-model="exerciseSourceOptions.generateSolutions" label="Generar respuestas y resoluciones" hide-details density="compact" />
           </div>
+          <v-textarea v-model="exerciseSourceInstructions" class="mt-4" label="Indicaciones adicionales (opcional)" placeholder="Por ejemplo: explica la resolución con un gráfico." rows="3" auto-grow maxlength="3000" variant="outlined" hide-details :disabled="isGeneratingExerciseFromFiles" />
         </v-card-text>
         <v-card-actions>
           <v-spacer />

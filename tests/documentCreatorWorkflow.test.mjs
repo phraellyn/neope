@@ -50,6 +50,21 @@ try {
 %%% final: \end{document}` })
   const props = { templates: [makeTemplate('a', 'Asignatura'), makeTemplate('b', 'Materia'), { id: 'internal', archivo: 'ejercicio.tex', codigo: '\\documentclass{article}' }], exercises: [], conceptNodes: [], subjectSelections: {}, exerciseCounts: {}, teacherProfile: { centros: [] }, groups: [], compilerBaseUrl: '/compiler-api/v1', aiModel: 'test', aiModelOptions: [], libraryQuery: '', hasMoreExercises: false, loadingMoreExercises: false }
   const state = component.setup(props, { expose() {}, emit() {} })
+  state.newDocument()
+  assert.equal(state.canAccessStep(2), false, 'No se puede avanzar sin plantilla y datos')
+  state.selectTemplate(state.documentTemplates.value[0])
+  state.fieldValues.subject = 'Matemáticas'
+  state.fieldValues.title = 'Prueba'
+  assert.equal(state.canAccessStep(2), true, 'El siguiente paso se habilita al completar los datos')
+  assert.equal(state.canAccessStep(3), false, 'No se salta el contenido incompleto')
+  await state.goToVisitedStep(2)
+  assert.equal(state.currentStep.value, 2)
+  state.updateSourceLatex('Contenido de prueba')
+  assert.equal(state.canAccessStep(3), true, 'El resultado se habilita al completar el contenido')
+  state.fieldValues.title = ''
+  assert.equal(state.canAccessStep(3), false, 'Si un paso anterior deja de ser válido, se bloquea el avance')
+  assert.equal(state.canAccessStep(1), true, 'Siempre se puede regresar a corregir un paso anterior')
+  state.newDocument()
   state.fieldValues.level = '1ºESO B'
   assert.equal(state.documentFieldValue({ key: 'level', type: 'level' }, { archivo: 'ejercicios.tex' }), '1ºESO')
   assert.equal(state.documentFieldValue({ key: 'level', type: 'level' }, { archivo: 'ejercicios-codigo.tex' }), '1ºESO')

@@ -1,5 +1,36 @@
 const compactEnvironmentPattern = /\\begin\s*\{(matrizp|detp|sistemap)\}[\s\S]*?\\end\s*\{\1\}/g
 
+// Algunos modelos devuelven un salto JSON doblemente escapado como el
+// comando inexistente \n. No tocar comandos como \nu, \neq o \\n.
+export function normalizeModelEscapedNewlines(value) {
+  const source = String(value || '')
+  let result = ''
+  for (let i = 0; i < source.length;) {
+    if (source[i] === '%' && !escapedAt(source, i)) {
+      const end = source.indexOf('\n', i)
+      const next = end < 0 ? source.length : end
+      result += source.slice(i, next); i = next; continue
+    }
+    const literal = /^\\begin\s*\{(verbatim\*?|Verbatim|lstlisting|minted)\}/.exec(source.slice(i))
+    if (literal && !escapedAt(source, i)) {
+      const end = source.indexOf(`\\end{${literal[1]}}`, i + literal[0].length)
+      const next = end < 0 ? source.length : end + literal[1].length + 6
+      result += source.slice(i, next); i = next; continue
+    }
+    const verb = /^\\verb\*?([^A-Za-z\s])/.exec(source.slice(i))
+    if (verb && !escapedAt(source, i)) {
+      const end = source.indexOf(verb[1], i + verb[0].length)
+      const next = end < 0 ? source.length : end + 1
+      result += source.slice(i, next); i = next; continue
+    }
+    if (source[i] === '\\' && !escapedAt(source, i) && source[i + 1] === 'n' && (!source[i + 2] || /[\s\\]/.test(source[i + 2]))) {
+      result += '\n'; i += 2; continue
+    }
+    result += source[i]; i += 1
+  }
+  return result
+}
+
 // Los saltos de fila de LaTeX pueden llevar espacio opcional (`\\[5pt]`).
 // El lookbehind evita confundirlos con los delimitadores de display `\[ ... \]`.
 export function normalizeDisplayMathDelimiters(text) {

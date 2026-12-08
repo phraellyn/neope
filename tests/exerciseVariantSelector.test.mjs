@@ -34,6 +34,9 @@ try {
   assert.match(incompleteOriginal, /exercise-variant-option-original exercise-variant-option-incomplete/)
   const noVariants = await renderToString(createSSRApp({ render: () => h(Selector, { readiness: [{ complete: false, reasons: ['Faltan criterios.'] }] }) }))
   assert.match(noVariants, /exercise-variant-option-original exercise-variant-option-incomplete/, 'Un ejercicio incompleto también se señala aunque no tenga variantes')
+  const completeOriginal = await renderToString(createSSRApp({ render: () => h(Selector, { readiness: [{ complete: true }] }) }))
+  assert.match(completeOriginal, /exercise-variant-bar/, 'La barra también aparece para un original completo sin variantes')
+  assert.equal([...completeOriginal.matchAll(/<button\b[^>]*><\/button>/g)].length, 1, 'Solo se muestra el selector del original')
   const options = { exerciseId: 'ex', bucketName: 'bucket' }
   const complete = { statement: { latex: 'Pregunta' }, pdf: { statement: { storagePath: 'ejercicios/ex/e.pdf' }, solved: { storagePath: 'ejercicios/ex/s.pdf' } }, parts: [{ id: 'a', points: 1, statement: { latex: 'Apartado', pdf: { storagePath: 'ejercicios/ex/a.pdf' } }, workedSolution: { latex: 'Solución', pdf: { storagePath: 'ejercicios/ex/as.pdf' } }, contentIds: ['concepto'], gradingCriteria: [{ id: 'c', description: 'Calcula', points: 1 }] }] }
   const missingConcept = structuredClone(complete)

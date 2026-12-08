@@ -13,7 +13,6 @@ const emit = defineEmits(['update:modelValue'])
 
 <template>
   <div
-    v-if="variations.length || readiness[0]?.complete === false"
     class="exercise-variant-bar"
     :class="{ 'exercise-variant-bar-compact': compact }"
     aria-label="Versión del ejercicio"
@@ -47,26 +46,31 @@ const emit = defineEmits(['update:modelValue'])
 }
 
 .exercise-variant-option {
-  display: inline-flex;
-  width: 16px;
-  height: 16px;
-  flex: 0 0 16px;
-  align-items: center;
-  justify-content: center;
+  position: relative;
+  display: block;
+  width: 13px;
+  height: 13px;
+  aspect-ratio: 1;
+  box-sizing: border-box;
+  flex: 0 0 13px;
   padding: 0;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 50%;
   outline: 0;
   background: transparent;
   color: #486f9d;
   cursor: pointer;
-  transition: border-color .15s ease, color .15s ease;
+  transition: color .15s ease;
 }
 
 .exercise-variant-option::before {
   content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
   width: 7px;
   height: 7px;
+  aspect-ratio: 1;
   border-radius: 50%;
   background: currentColor;
 }
@@ -76,8 +80,13 @@ const emit = defineEmits(['update:modelValue'])
   outline-offset: 1px;
 }
 
-.exercise-variant-option-active {
-  border-color: #315f9e;
+.exercise-variant-option-active::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: 1px solid #315f9e;
+  border-radius: 50%;
 }
 .exercise-variant-option-original { color: #1b1b1b; }
 .exercise-variant-option-published { color: #5686c2; }

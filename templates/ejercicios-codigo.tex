@@ -6,6 +6,10 @@
 % neope:field {"key":"center","label":"Centro","argument":5,"type":"center","required":false}
 
 \documentclass[a4paper,twoside,fleqn,dvipsnames]{book}
+% neope:exercise-paragraph-spacing
+\usepackage{etoolbox}
+\setlength{\parskip}{2mm}
+\AtBeginEnvironment{center}{\setlength{\topsep}{0pt}\setlength{\partopsep}{0pt}}
 \pagestyle{empty}
 
 \hoffset=-1in

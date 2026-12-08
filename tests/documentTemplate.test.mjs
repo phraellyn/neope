@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { appendShortAnswers, canonicalFieldKey, ensureShortAnswerTikzCompatibility, ensureTikzPaddingCompatibility, isInternalTemplate, migrateDocumentTemplate, readDocumentTemplate, renderTemplateWrapper, splitFinalDocumentCode, templateHeader, upgradeExerciseCollectionHeader } from '../src/utils/documentTemplate.js'
+import { appendShortAnswers, canonicalFieldKey, ensureShortAnswerTikzCompatibility, ensureTikzPaddingCompatibility, isInternalTemplate, migrateDocumentTemplate, readDocumentTemplate, renderTemplateWrapper, splitFinalDocumentCode, templateHeader, upgradeExerciseCollectionHeader, upgradeExerciseParagraphSpacing } from '../src/utils/documentTemplate.js'
+
+for (const name of ['ejercicios.tex', 'ejercicios-codigo.tex']) {
+  const updated = upgradeExerciseParagraphSpacing({ archivo: name, codigo: String.raw`\documentclass{book}` })
+  assert.match(updated.codigo, /\\setlength\{\\parskip\}\{2mm\}/)
+  assert.match(updated.codigo, /\\AtBeginEnvironment\{center\}/)
+  assert.equal(upgradeExerciseParagraphSpacing(updated).codigo, updated.codigo, 'La adaptación es idempotente')
+  assert.match(readFileSync(`templates/${name}`, 'utf8'), /\\setlength\{\\parskip\}\{2mm\}/)
+}
+const internalTemplate = { archivo: 'ejercicio.tex', codigo: String.raw`\documentclass{book}` }
+assert.equal(upgradeExerciseParagraphSpacing(internalTemplate), internalTemplate, 'No se modifica la plantilla interna')
 
 const answersBody = String.raw`\begin{ejercicios}
 \ej Enunciado. \lsol{$x=1$}

@@ -55,7 +55,7 @@ let overlayResizeObserver
 let currentZoomTransform = zoomIdentity
 
 const assignmentMode = computed(() => props.configurationMode && Boolean(props.activeSubjectId))
-const conceptSelectionMode = computed(() => props.selectionMode && Boolean(props.activeSubjectId))
+const conceptSelectionMode = computed(() => props.selectionMode)
 const lightweightRendering = computed(() => prefersTouchRendering || props.configurationMode)
 const effectiveFitMargin = computed(() => prefersTouchRendering ? 18 : fitMargin)
 const subjectIdSet = computed(() => new Set(props.subjectNodeIds))

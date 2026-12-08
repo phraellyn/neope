@@ -3,7 +3,7 @@ export function cleanGenerationInstructions(value) {
 }
 
 export function documentGenerationInstructions(mode, sourceType, value) {
-  return mode === 'generate' && sourceType === 'curriculum' ? cleanGenerationInstructions(value) : ''
+  return (mode === 'generate' && sourceType === 'curriculum') || (mode === 'exercise' && sourceType === 'exercise-image') ? cleanGenerationInstructions(value) : ''
 }
 
 export function solutionGenerationInstruction(value) {

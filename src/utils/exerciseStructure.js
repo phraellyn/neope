@@ -492,6 +492,30 @@ export function aggregateExerciseStructure(value = {}) {
   return structure
 }
 
+export function updateExerciseConceptSelection(value, target, conceptIds) {
+  const structure = aggregateExerciseStructure(value)
+  const selected = unique(conceptIds)
+  if (target === 'global' && structure.apartados.length) {
+    const previous = new Set(structure.contenidos)
+    const next = new Set(selected)
+    const added = selected.filter((id) => !previous.has(id))
+    const removed = new Set([...previous].filter((id) => !next.has(id)))
+    structure.contenidosGenerales = unique([...structure.contenidosGenerales.filter((id) => !removed.has(id)), ...added])
+    structure.apartados.forEach((part) => {
+      part.contenidos = unique([...part.contenidos.filter((id) => !removed.has(id)), ...added])
+    })
+  } else if (typeof target === 'number' && structure.apartados[target]) {
+    // Los generales ya se han propagado a todos los apartados. Al editarlos
+    // individualmente se hacen explícitos para permitir quitar uno solo aquí.
+    structure.contenidosGenerales = []
+    structure.apartados[target].contenidos = selected
+  } else if (!structure.apartados.length) {
+    structure.contenidosGenerales = []
+    structure.contenidos = selected
+  }
+  return aggregateExerciseStructure(structure)
+}
+
 function answerCommand(answer, index) {
   const value = text(answer).trim()
   return value ? `\\${index === 0 ? 'lsol' : 'sol'}{${value}}` : ''

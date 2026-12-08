@@ -12,6 +12,19 @@ export function isInternalTemplate(template = {}) {
   return /(?:^|[\\/])ejercicio(?:\.tex)?$/i.test(String(template.archivo || template.nombre || '').trim())
 }
 
+export function upgradeExerciseParagraphSpacing(template = {}) {
+  if (!/^(ejercicios|ejercicios-codigo)\.tex$/i.test(String(template.archivo || '').trim())) return template
+  const code = String(template.codigo || '')
+  if (code.includes('% neope:exercise-paragraph-spacing')) return template
+  const declaration = /^(\\documentclass(?:\[[^\]]*\])?\s*\{[^}]+\})\s*$/m
+  if (!declaration.test(code)) return template
+  const spacing = String.raw`% neope:exercise-paragraph-spacing
+\usepackage{etoolbox}
+\setlength{\parskip}{2mm}
+\AtBeginEnvironment{center}{\setlength{\topsep}{0pt}\setlength{\partopsep}{0pt}}`
+  return { ...template, codigo: code.replace(declaration, (_, line) => `${line}\n${spacing}`) }
+}
+
 // Upgrade only the known built-in collection header, preserving custom templates
 // and the rest of the preamble stored in Firestore or in older documents.
 export function upgradeExerciseCollectionHeader(template, standardCode) {

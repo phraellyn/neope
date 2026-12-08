@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import MathConceptMap from './MathConceptMap.vue'
-import { mathSubjects } from '../data/mathCurriculum'
+import { mathSubjects, normalizeHierarchySelection } from '../data/mathCurriculum'
 
 const props = defineProps({
   modelValue: {
@@ -17,7 +17,9 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue'])
 
 const selectedSubject = computed(() => mathSubjects.find((subject) => subject.id === props.modelValue.subjectId) || null)
-const allowedNodeIds = computed(() => props.subjectSelections[props.modelValue.subjectId] || [])
+const allowedNodeIds = computed(() => props.modelValue.subjectId
+  ? normalizeHierarchySelection(props.nodes, props.subjectSelections[props.modelValue.subjectId] || [])
+  : props.nodes.map((node) => node.id))
 
 function updateSubject(subjectId) {
   if (props.readonly) return

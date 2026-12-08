@@ -55,11 +55,11 @@ function exerciseFor(block) {
       @dragover.prevent
       @drop.stop="emit('drop-block', $event, block.blockId, containerId)"
     >
-      <header :class="{ 'document-tool-child-header--variants': block.type !== 'tool' && exerciseFor(block)?.variaciones?.length }">
+      <header :class="{ 'document-tool-child-header--variants': block.type !== 'tool' }">
         <ExerciseVariantSelector v-if="block.type !== 'tool'" :model-value="block.version || 0" :variations="exerciseFor(block)?.variaciones || []" :readiness="versionReadiness(exerciseFor(block))" compact class="document-child-variants" @update:model-value="emit('version-change', block, $event)" />
         <v-icon :icon="block.type === 'tool' ? (toolFor(block)?.icon || 'mdi-tools') : 'mdi-file-document-outline'" size="15" />
         <strong>{{ block.type === 'tool' ? (toolFor(block)?.label || 'Herramienta') : exerciseTitle(block) }}</strong>
-        <v-spacer />
+        <v-spacer v-if="block.type === 'tool'" />
         <v-btn v-if="block.type !== 'tool'" :icon="segmented(block) ? 'mdi-file-document-outline' : 'mdi-view-split-horizontal'" size="x-small" density="compact" variant="text" :aria-label="segmented(block) ? 'Mostrar enunciado completo' : 'Mostrar apartados y puntuaciones'" :title="segmented(block) ? 'Mostrar enunciado completo' : 'Mostrar apartados y puntuaciones'" :aria-pressed="segmented(block)" @click.stop="emit('toggle-view', block)" />
         <v-btn icon="mdi-close" size="x-small" density="compact" rounded="circle" variant="text" color="error" aria-label="Quitar bloque" @click.stop="emit('remove', block)" />
       </header>
@@ -155,7 +155,8 @@ function exerciseFor(block) {
 }
 
 .document-tool-child > header.document-tool-child-header--variants { padding-left:4px; }
-.document-child-variants { flex:0 1 auto; min-width:0; max-width:55%; overflow-x:auto; border:0; background:transparent; padding:0; }
+.document-child-variants { flex:1 1 0; min-width:0; flex-wrap:wrap; overflow:visible; border:0; background:transparent; padding:0; }
+.document-tool-child-header--variants > strong { flex:0 1 90px; min-width:0; }
 .document-child-variants :deep(.exercise-variant-label) { display:none; }
 
 .document-tool-child-arguments {

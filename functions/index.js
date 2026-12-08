@@ -40,6 +40,7 @@ import {
   hasTrailingInfoCommand,
   normalizeDisplayMathDelimiters,
   normalizeLatexTextAccents,
+  normalizeModelEscapedNewlines,
   splitAlignedRows,
   splitOverloadedCompactRows,
 } from './solutionLayout.js'
@@ -1008,6 +1009,8 @@ Si recibes un MARCO CURRICULAR OBLIGATORIO, úsalo como límite estricto al anal
 
 const systemPrompt = String.raw`Eres un profesor de Matemáticas de Secundaria y Bachillerato que redacta ejercicios rigurosos en LaTeX.
 
+Escribe el código en líneas físicas reales y legibles: separa los apartados, entornos, figuras y pasos de cálculo con sangría coherente. No escribas la secuencia literal \n para saltar de línea: utiliza saltos de línea reales. No añadas líneas en blanco dentro de aligned ni modifiques comandos LaTeX existentes.
+
 Genera UNA variación pedagógicamente sustancial del ejercicio recibido. Debe evaluar los mismos conceptos y destrezas, conservar dificultad y extensión comparables, pero cambiar de manera razonable los datos, el enfoque, la representación o lo que se pide. No te limites a sustituir números.
 
 Si el usuario incluye un MARCO CURRICULAR OBLIGATORIO, respétalo estrictamente: el nuevo ejercicio no puede requerir conocimientos o métodos de cursos posteriores, aunque pudieran simplificar la resolución.
@@ -1028,9 +1031,13 @@ Contrato obligatorio de salida:
 
 const conceptVariationSystemPrompt = String.raw`Eres profesor de Matemáticas de Secundaria y Bachillerato. Diseña un ejercicio nuevo, riguroso y creativo que evalúe los conceptos seleccionados y sea apropiado para el curso y asignatura indicados. El ejercicio original sirve como referencia de nivel, puntuación y contenidos; no copies su enunciado ni necesitas conservar su número de apartados o su estructura. Evita contenidos de niveles posteriores y comprueba las hipótesis, la coherencia y las soluciones.
 
+Escribe LaTeX legible con líneas reales y sangría para apartados, entornos y cálculos; nunca uses la secuencia literal \n como salto. No insertes líneas en blanco dentro de aligned.
+
 Devuelve un único ejercicio Neope en LaTeX: un comando \ej con puntuación total positiva \M{...}; si tiene apartados, usa un entorno apartados o apartadosc y un comando \ap con \p{...} positivo por apartado. La suma de las puntuaciones debe coincidir con \M. Incluye la solución completa de cada apartado en su propio entorno solucion, o una solución al final si no hay apartados. Deja una línea en blanco antes de cada \begin{solucion}; usa aligned solo dentro de matemáticas y sin líneas en blanco en su interior. No generes identificadores % neope:part: Neope los asignará. Coloca \info al final con el valor solicitado. No añadas preámbulo, documento ni criterios de calificación al LaTeX; estos se generan por separado. No uses \sol ni \lsol. Usa matemática entre $...$ o $$...$$, entornos y llaves equilibrados y respeta la guía del profesor y las opciones de imagen.`
 
 const solutionSystemPrompt = String.raw`Eres un profesor de Matemáticas de Secundaria y Bachillerato. Incorpora al ejercicio recibido una solución completa, rigurosa y pedagógica.
+
+Escribe las soluciones con líneas físicas reales y sangría legible para entornos y cálculos. Nunca escribas la secuencia literal \n para saltar de línea. Conserva exactamente el enunciado y evita líneas en blanco dentro de aligned.
 
 Si el usuario incluye un MARCO CURRICULAR OBLIGATORIO, ajusta vocabulario, profundidad y método de resolución a ese curso. No uses técnicas de cursos posteriores cuando exista un procedimiento correcto propio del nivel indicado.
 
@@ -1619,7 +1626,7 @@ ${variation?.enunciado || ''}`
         throw new HttpsError('internal', 'La IA terminó sin generar el ejercicio. Prueba de nuevo o selecciona otro modelo.')
       }
 
-      variation.enunciado = splitOverloadedCompactRows(normalizeDisplayMathDelimiters(compactAlignedChains(stripLegacySolutionCommands(variation.enunciado.trim()))))
+      variation.enunciado = splitOverloadedCompactRows(normalizeDisplayMathDelimiters(compactAlignedChains(stripLegacySolutionCommands(normalizeModelEscapedNewlines(variation.enunciado.trim())))))
       validationIssues = conceptMode
         ? [...validateLatexVariation(variation.enunciado, variation.enunciado, expectedInfo), ...validateConceptVariation(variation.enunciado)]
         : validateLatexVariation(exerciseForGeneration, variation.enunciado, expectedInfo)
@@ -1753,7 +1760,7 @@ export const generateExerciseSolution = onCall({
 
     const content = choiceContent(payload.choices?.[0])
     let solvedExercise = structuredText(content)
-      ? splitOverloadedCompactRows(normalizeDisplayMathDelimiters(compactAlignedChains(stripLegacySolutionCommands(structuredText(content)))))
+      ? splitOverloadedCompactRows(normalizeDisplayMathDelimiters(compactAlignedChains(stripLegacySolutionCommands(normalizeModelEscapedNewlines(structuredText(content))))))
       : ''
     if (!solvedExercise) {
       console.error('OpenRouter solution response had no usable content', {
@@ -1816,7 +1823,7 @@ ${solvedExercise}` },
       const repairPayload = await repairResponse.json().catch(() => ({}))
       const repairContent = repairResponse.ok ? choiceContent(repairPayload.choices?.[0]) : ''
       const repairedExercise = structuredText(repairContent)
-        ? splitOverloadedCompactRows(normalizeDisplayMathDelimiters(compactAlignedChains(stripLegacySolutionCommands(structuredText(repairContent)))))
+        ? splitOverloadedCompactRows(normalizeDisplayMathDelimiters(compactAlignedChains(stripLegacySolutionCommands(normalizeModelEscapedNewlines(structuredText(repairContent))))))
         : ''
       if (repairedExercise) {
         solvedExercise = repairedExercise
@@ -2310,10 +2317,11 @@ CONTRATO DE SEGMENTACIÓN:
 - Si hay apartados, usa partsEnvironment apartados o apartadosc. Si no los hay, usa none y parts vacío. La suma de puntos de los apartados debe coincidir con la del ejercicio.
 
 REGLAS MATEMÁTICAS Y DE EVALUACIÓN:
-- Usa LaTeX puro, sin Markdown. En matemáticas destacadas usa $$...$$, nunca \\[...\\].
+- Usa LaTeX puro, sin Markdown. En matemáticas destacadas usa $$...$$, nunca \\[...\\]. Escribe apartados, entornos y cálculos en líneas físicas reales y legibles; nunca uses la secuencia literal \\n como salto de línea.
 - Escribe directamente todos los caracteres españoles en UTF-8 (á, é, í, ó, ú, ü, ñ, ¿, ¡). No uses formas heredadas como \\'o, \\~n o \\c{c}; hacen el código innecesariamente ilegible.
 - aligned no activa el modo matemático: todo bloque \\begin{aligned}...\\end{aligned} debe estar completamente envuelto en $$...$$. Nunca escribas aligned directamente en modo texto ni dentro de center sin esos delimitadores.
 - Los logros deben ser observables, independientes y corregibles. Cuando un segmento incluya gradingCriteria, conserva exactamente ese desglose y sus puntuaciones: tu tarea es vincularlo curricularmente, no reescribirlo. contentIds, criterionIds y descriptorId solo pueden proceder de los catálogos recibidos; no inventes identificadores.
+- Aplica las indicaciones opcionales teacherInstructions del profesor a las partes solicitadas, siempre que sean compatibles con la corrección matemática y los requisitos técnicos.
 ${criterionMathInstructions}
 ${mode === 'exercise' ? `- Devuelve inferredCourse e inferredSubjectId eligiendo exclusivamente una combinación incluida en subjectCatalog. Si generationOptions.inferClassification es false, conserva los valores recibidos en context.
 - Devuelve exactamente un ejercicio. competencial será true únicamente si exige aplicar matemáticas en un contexto real o significativo, modelizar, interpretar o tomar decisiones; no por el mero hecho de tener texto.
@@ -2336,7 +2344,7 @@ ${teacherStyle ? `\nGUÍA PERSONAL DEL PROFESOR PARA SOLUCIONES Y EXPLICACIONES:
 
     const normalizeGeneratedLatex = (value, maximum) => normalizeLatexTextAccents(
       ensureAlignedInDisplayMath(normalizeDisplayMathDelimiters(
-        clean(value, maximum)
+        normalizeModelEscapedNewlines(clean(value, maximum))
           .replace(/^```(?:latex|tex)?\s*/i, '')
           .replace(/\s*```$/i, ''),
       )),

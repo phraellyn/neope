@@ -3,7 +3,7 @@ import { buildExerciseLatex } from './exerciseCompilation.js'
 import { planDocumentVariation, uniqueConceptIds } from './documentVariationPlan.js'
 import { graphicReferences } from './exerciseVisualsShared.js'
 import { visualReferenceImages, visualMessageContent, visualModelCatalog } from './visualGeneration.js'
-import { ensureAlignedInDisplayMath, normalizeDisplayMathDelimiters, normalizeLatexTextAccents } from './solutionLayout.js'
+import { ensureAlignedInDisplayMath, normalizeDisplayMathDelimiters, normalizeLatexTextAccents, normalizeModelEscapedNewlines } from './solutionLayout.js'
 import { criterionMathInstructions } from './achievementGranularity.js'
 import { normalizeGeneratedCriterionMath } from './criteriaLatex.js'
 import { teacherStylePrompt } from './solutionStyle.js'
@@ -148,7 +148,7 @@ export function documentVariationHandlers({ db, resolveModel, apiKey, requestMod
           max_tokens: 14000, provider: { require_parameters: true, data_collection: 'deny' },
         } })
         generated = JSON.parse(choiceContent(payload.choices?.[0]) || '{}')
-        generated.enunciado = normalizeLatexTextAccents(ensureAlignedInDisplayMath(normalizeDisplayMathDelimiters(clean(generated.enunciado))))
+      generated.enunciado = normalizeLatexTextAccents(ensureAlignedInDisplayMath(normalizeDisplayMathDelimiters(normalizeModelEscapedNewlines(clean(generated.enunciado)))))
         issues = validateVariation(contract, generated.enunciado)
         if (columnBreakSignature(contract) !== columnBreakSignature(generated.enunciado)) issues.push('Conserva los saltos \\newcolumn y \\columnbreak en los mismos apartados y entornos que el ejercicio original; elimina los que hayas añadido.')
         const count = (code, expression) => (code.match(expression) || []).length

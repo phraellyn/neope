@@ -7,6 +7,7 @@ import {
   exerciseDocumentStructure,
   exerciseStructureFromDocument,
   mergeExerciseStructure,
+  updateExerciseConceptSelection,
 } from '../src/utils/exerciseStructure.js'
 import {
   codeForCompiler,
@@ -157,5 +158,23 @@ assert.deepEqual(aggregatedConcepts.apartados[0].contenidos, ['compartido', 'pri
 assert.deepEqual(aggregatedConcepts.apartados[1].contenidos, ['compartido', 'segundo'])
 assert.deepEqual(aggregatedConcepts.contenidos, ['compartido', 'primero', 'segundo'])
 assert.equal(aggregatedConcepts.contenidos.includes('concepto-obsoleto'), false)
+
+const standaloneGenerated = { enunciado: 'Enunciado', apartados: [], contenidosGenerales: ['mal'], contenidos: ['mal'] }
+const corrected = updateExerciseConceptSelection(standaloneGenerated, 'exercise', ['bien'])
+assert.deepEqual(corrected.contenidos, ['bien'], 'Se pueden sustituir los conceptos generales generados por IA')
+assert.deepEqual(updateExerciseConceptSelection(corrected, 'exercise', []).contenidos, [], 'Se pueden quitar todos los conceptos')
+const restoredConcepts = mergeExerciseStructure(analyzeExerciseLatex(String.raw`\ej Enunciado`).structure, corrected)
+assert.deepEqual(restoredConcepts.contenidos, ['bien'], 'La selección editada sobrevive al análisis previo al guardado')
+const persistedConcepts = exerciseStructureFromDocument(exerciseDocumentStructure(corrected, {}, 1))
+assert.deepEqual(persistedConcepts.contenidos, ['bien'], 'La selección editada sobrevive al guardado y reapertura')
+const partCorrected = updateExerciseConceptSelection(aggregatedConcepts, 0, ['nuevo'])
+assert.deepEqual(partCorrected.apartados[0].contenidos, ['nuevo'], 'Se pueden quitar conceptos generales de un apartado')
+assert.deepEqual(partCorrected.apartados[1].contenidos, ['compartido', 'segundo'], 'Los demás apartados conservan sus conceptos')
+assert.deepEqual(partCorrected.contenidos, ['nuevo', 'compartido', 'segundo'])
+const persistedParts = exerciseStructureFromDocument(exerciseDocumentStructure(partCorrected, {}, 1))
+assert.deepEqual(persistedParts.apartados.map((part) => part.contenidos), [['nuevo'], ['compartido', 'segundo']], 'Los apartados conservan su selección al reabrir')
+const globalCorrected = updateExerciseConceptSelection(aggregatedConcepts, 'global', ['compartido', 'nuevo'])
+assert.deepEqual(globalCorrected.apartados[0].contenidos, ['compartido', 'nuevo'])
+assert.deepEqual(globalCorrected.apartados[1].contenidos, ['compartido', 'nuevo'])
 
 console.log(`exercise integration: ok (${artifacts.length} artifacts)`)

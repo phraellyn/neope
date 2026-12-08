@@ -6,9 +6,15 @@ import {
   hasTrailingInfoCommand,
   normalizeDisplayMathDelimiters,
   normalizeLatexTextAccents,
+  normalizeModelEscapedNewlines,
   splitAlignedRows,
   splitOverloadedCompactRows,
 } from '../functions/solutionLayout.js'
+
+assert.equal(normalizeModelEscapedNewlines(String.raw`Texto\n\begin{solucion}\n Fin`), 'Texto\n\\begin{solucion}\n Fin')
+const preserved = String.raw`$\nu\ne 0$, \\n y \verb|\n| % \n comentario
+\begin{verbatim}\n\end{verbatim}`
+assert.equal(normalizeModelEscapedNewlines(preserved), preserved, 'Conserva comandos válidos, comentarios y texto literal')
 
 const bareAligned = String.raw`Antes
 \begin{aligned}A&=B\\&=C\end{aligned}
