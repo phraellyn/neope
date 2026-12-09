@@ -186,6 +186,12 @@ const calendarStudentsLoading = ref(false)
 const calendarStudentsError = ref('')
 const calendarStudentLoads = new Map()
 const calendarEventTypes = [{ title: 'Entrevista', value: 'interview' }, { title: 'Examen', value: 'exam' }, { title: 'Evaluación', value: 'evaluation' }, { title: 'Claustro', value: 'staffMeeting' }, { title: 'Reunión', value: 'meeting' }, { title: 'Otro evento', value: 'other' }]
+function calendarEventClass(type) { return `calendar-event-${calendarEventTypes.some((item) => item.value === type) ? type : 'other'}` }
+function academicEventTypes(month, day) {
+  if (!day) return []
+  const types = new Set(eventsOnDate(new Date(month.getFullYear(), month.getMonth(), day)).map((event) => calendarEventTypes.some((item) => item.value === event.type) ? event.type : 'other'))
+  return calendarEventTypes.filter((item) => types.has(item.value))
+}
 const calendarEvents = computed(() => [...calendarManualEvents.value.map((event) => ({ ...event, studentName: calendarStudentOptionsByGroup.value[event.groupId]?.find((student) => student.value === event.studentId)?.name || '' })), ...calendarExamEvents(calendarDocuments.value, teacherGroups.value, scheduleModules.value, programmingDocumentDate)])
 let stopCalendarEvents = null
 let stopCalendarDocuments = null
@@ -6441,6 +6447,9 @@ onBeforeUnmount(() => {
           <v-tooltip :text="calendarPushEnabled ? 'Notificaciones activadas en este dispositivo' : 'Notificaciones del calendario'" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-bell-outline" variant="text" :color="calendarPushEnabled ? 'success' : undefined" :aria-label="calendarPushEnabled ? 'Notificaciones activadas en este dispositivo' : 'Notificaciones del calendario'" @click="calendarPushDialog = true" /></template></v-tooltip>
           <v-btn icon="mdi-close" variant="text" aria-label="Cerrar calendario" @click="calendarDialog = false" />
         </header>
+        <div class="calendar-event-legend" aria-label="Tipos de eventos">
+          <span v-for="type in calendarEventTypes" :key="type.value" class="calendar-event-legend-item" :class="calendarEventClass(type.value)"><span class="calendar-event-legend-dot" aria-hidden="true" />{{ type.title }}</span>
+        </div>
         <v-alert v-if="calendarEventsError && !calendarEventDialog" type="error" density="compact">{{ calendarEventsError }}</v-alert>
         <section class="calendar-workspace" aria-label="Calendario">
           <div v-if="calendarMode === 'month'" class="calendar-grid" :style="{ '--calendar-weeks': calendarDays.length / 7 }">
@@ -6451,7 +6460,7 @@ onBeforeUnmount(() => {
               <span v-if="day && displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))?.mensaje" class="calendar-day-message">{{ displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day)).mensaje }}</span>
               <span v-if="day && displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))?.lectivo === false" class="calendar-day-status">No lectivo</span>
               <span v-if="day && displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))?.cursos?.length" class="calendar-day-courses">{{ calendarTypeCourses(displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))) }}</span>
-              <div v-if="day" class="calendar-day-events"><span v-for="event in eventsOnDate(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))" :key="event.id" :class="['calendar-event-chip', `calendar-event-${event.type}`]" :title="calendarEventLabel(event)">{{ event.time }} {{ calendarEventLabel(event) }}</span></div>
+              <div v-if="day" class="calendar-day-events"><span v-for="event in eventsOnDate(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))" :key="event.id" :class="['calendar-event-chip', calendarEventClass(event.type)]" :title="calendarEventLabel(event)">{{ event.time }} {{ calendarEventLabel(event) }}</span></div>
             </div>
           </div>
           <div v-else-if="calendarMode === 'week'" class="week-calendar" :class="{ 'schedule-configuring': scheduleConfigMode }">
@@ -6467,7 +6476,7 @@ onBeforeUnmount(() => {
                   <small v-if="displayedSchoolCalendarEntry(date).cursos?.length">{{ calendarTypeCourses(displayedSchoolCalendarEntry(date)) }}</small>
                 </span>
                 <small v-for="event in eventsOnDate(date).filter(item => item.automatic && !item.time)" :key="event.id" class="calendar-unscheduled">{{ event.title }} · {{ event.group }} (sin horario)</small>
-                <button v-for="event in eventsOnDate(date).filter(item => !item.automatic && item.time && !scheduleModules.some(module => item.time >= module.start && item.time < module.end))" :key="event.id" type="button" :class="['calendar-event-chip', `calendar-event-${event.type}`]" @click.stop="openCalendarEvent(date, { start: event.time }, event)">{{ event.time }} {{ calendarEventLabel(event) }}</button>
+                <button v-for="event in eventsOnDate(date).filter(item => !item.automatic && item.time && !scheduleModules.some(module => item.time >= module.start && item.time < module.end))" :key="event.id" type="button" :class="['calendar-event-chip', calendarEventClass(event.type)]" @click.stop="openCalendarEvent(date, { start: event.time }, event)">{{ event.time }} {{ calendarEventLabel(event) }}</button>
               </div>
             </div>
             <div v-for="(module, moduleIndex) in scheduleModules" :key="`${moduleIndex}-${module.start}-${module.end}`" class="schedule-row" :class="{ 'schedule-break': module.break }" :style="{ '--duration': module.minutes }">
@@ -6545,8 +6554,8 @@ onBeforeUnmount(() => {
                 </span>
                 <div v-if="!scheduleConfigMode && eventsInSlot(date, module).length" class="calendar-slot-events">
                   <template v-for="event in eventsInSlot(date, module)" :key="event.id">
-                    <span v-if="event.automatic" :class="['calendar-event-chip', `calendar-event-${event.type}`]" :title="`${event.title} · ${event.group}${event.location ? ' · ' + event.location : ''}`">{{ event.time }} {{ event.title }} · {{ event.group }}</span>
-                    <button v-else type="button" :class="['calendar-event-chip', `calendar-event-${event.type}`]" :title="[calendarEventLabel(event), event.location, event.notes].filter(Boolean).join(' · ')" @click.stop="openCalendarEvent(date, module, event)" @keydown.stop>{{ event.time }} {{ calendarEventLabel(event) }}</button>
+                    <span v-if="event.automatic" :class="['calendar-event-chip', calendarEventClass(event.type)]" :title="`${event.title} · ${event.group}${event.location ? ' · ' + event.location : ''}`">{{ event.time }} {{ event.title }} · {{ event.group }}</span>
+                    <button v-else type="button" :class="['calendar-event-chip', calendarEventClass(event.type)]" :title="[calendarEventLabel(event), event.location, event.notes].filter(Boolean).join(' · ')" @click.stop="openCalendarEvent(date, module, event)" @keydown.stop>{{ event.time }} {{ calendarEventLabel(event) }}</button>
                   </template>
                 </div>
                 <span v-if="scheduleConfigMode" class="schedule-cell-actions">
@@ -6589,12 +6598,12 @@ onBeforeUnmount(() => {
                   <template #activator="{ props }">
                     <button v-bind="props" type="button" class="academic-day" :class="{ 'academic-empty': !day, 'academic-weekend': index % 7 >= 5, 'academic-today': day && month.getMonth() === new Date().getMonth() && month.getFullYear() === new Date().getFullYear() && day === new Date().getDate(), 'academic-day-configurable': courseCalendarConfigMode }" :style="academicCalendarDayStyle(month, day)" :disabled="!day || (courseCalendarConfigMode && (new Date(month.getFullYear(), month.getMonth(), day).getDay() === 0 || new Date(month.getFullYear(), month.getMonth(), day).getDay() === 6))" @click="openCourseCalendarDialog(month, day)">
                       <span>{{ day }}</span>
-                      <span v-if="day && eventsOnDate(new Date(month.getFullYear(), month.getMonth(), day)).length" class="academic-event-dot" />
+                      <span v-if="academicEventTypes(month, day).length" class="academic-event-dots" :aria-label="`Eventos: ${academicEventTypes(month, day).map(type => type.title).join(', ')}`"><span v-for="type in academicEventTypes(month, day)" :key="type.value" class="academic-event-dot" :class="calendarEventClass(type.value)" /></span>
                     </button>
                   </template>
                   <div class="school-calendar-tooltip-content">
                     <span v-for="(line, lineIndex) in courseCalendarTooltipLines(academicCalendarEntry(month, day))" :key="lineIndex" class="school-calendar-tooltip-line">{{ line }}</span>
-                    <span v-for="event in day ? eventsOnDate(new Date(month.getFullYear(), month.getMonth(), day)) : []" :key="event.id" class="school-calendar-tooltip-line">{{ event.time }} {{ calendarEventLabel(event) }}</span>
+                    <span v-for="event in day ? eventsOnDate(new Date(month.getFullYear(), month.getMonth(), day)) : []" :key="event.id" class="school-calendar-tooltip-line calendar-tooltip-event" :class="calendarEventClass(event.type)"><span class="calendar-event-legend-dot" aria-hidden="true" />{{ event.time }} {{ calendarEventLabel(event) }}</span>
                   </div>
                 </v-tooltip>
               </div>

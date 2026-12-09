@@ -550,17 +550,21 @@ body { margin: 0; background: #f8f9fe; }
 .calendar-day { display: grid; min-height: 96px; place-items: start end; padding: 10px; border-top: 1px solid #edf0f7; border-right: 1px solid #edf0f7; color: #19375f; font-size: .9rem; }
 .calendar-day { align-content: start; gap: 3px; overflow-y: auto; }
 .calendar-day-events { display: flex; width: 100%; flex-direction: column; gap: 3px; }
-.calendar-event-chip { display: block; min-width: 0; width: 100%; padding: 2px 4px; overflow: hidden; border: 0; border-radius: 3px; font-size: .66rem; line-height: 1.25; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.calendar-event-chip { display: block; min-width: 0; width: 100%; padding: 2px 4px 2px 6px; overflow: hidden; border: 0; border-left: 3px solid var(--calendar-event-color, #64748b); border-radius: 3px; background: var(--calendar-event-background, #e9edf2); color: var(--calendar-event-text, #364659); font-size: .66rem; line-height: 1.25; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 button.calendar-event-chip { cursor: pointer; }
-.calendar-event-interview { background: #d3eee5; color: #135c4c; }
-.calendar-event-exam { background: #f9dce0; color: #83273a; }
-.calendar-event-evaluation { background: #ffebc9; color: #805000; }
-.calendar-event-staffMeeting { background: #dce8f8; color: #264d83; }
-.calendar-event-meeting { background: #e8e7d4; color: #535c21; }
-.calendar-event-other { background: #e8e1f8; color: #594186; }
+.calendar-event-interview { --calendar-event-color: #078369; --calendar-event-background: #d9f3ea; --calendar-event-text: #0c5849; }
+.calendar-event-exam { --calendar-event-color: #c53546; --calendar-event-background: #fbe0e3; --calendar-event-text: #812334; }
+.calendar-event-evaluation { --calendar-event-color: #8a43ac; --calendar-event-background: #f0e2f6; --calendar-event-text: #612977; }
+.calendar-event-staffMeeting { --calendar-event-color: #286fc0; --calendar-event-background: #dfedfb; --calendar-event-text: #204d80; }
+.calendar-event-meeting { --calendar-event-color: #bb5c00; --calendar-event-background: #ffebd4; --calendar-event-text: #804000; }
+.calendar-event-other { --calendar-event-color: #667789; --calendar-event-background: #e9edf2; --calendar-event-text: #364659; }
+.calendar-event-legend { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 14px; padding: 5px 12px 7px; color: #566a82; font-size: .7rem; }
+.calendar-event-legend-item, .calendar-tooltip-event { display: inline-flex; align-items: center; gap: 4px; }
+.calendar-event-legend-dot { display: inline-block; flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--calendar-event-color, #667789); }
 .calendar-event-form-datetime { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .calendar-unscheduled { max-width: 100%; color: #83273a; font-size: .64rem; text-align: center; }
-.academic-event-dot { display: block; width: 5px; height: 5px; border-radius: 50%; background: #d04c62; }
+.academic-event-dots { display: flex; max-width: 100%; flex-wrap: wrap; justify-content: center; gap: 2px; }
+.academic-event-dot { display: block; flex: 0 0 5px; width: 5px; height: 5px; border-radius: 50%; background: var(--calendar-event-color, #667789); }
 .calendar-day-today .calendar-day-number, .week-day-today .week-day-number { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #3569b8; color: #fff; }
 .calendar-day:nth-child(7n) { border-right: 0; }.calendar-day-empty { color: transparent; background: #fcfdff; }
 .calendar-weekend { background: #f8faff; color: #9aa8bd; }.calendar-weekend.calendar-day-empty { background: #f5f8fd; }
