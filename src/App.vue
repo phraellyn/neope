@@ -53,10 +53,14 @@ import { normalizeSolutionStyle } from '../functions/solutionStyle.js'
 import LocalStudentDataTransfer from './components/LocalStudentDataTransfer.vue'
 import StudentPortal from './components/StudentPortal.vue'
 import RubricManager from './components/RubricManager.vue'
-import { programmingDatesForGroup } from './services/programmingRepository'
+import { programmingDatesForGroup, programmingDocumentDate } from './services/programmingRepository'
+import { calendarDateKey, calendarEventsForDate, calendarEventsForSlot, calendarExamEvents, calendarNotificationCount } from './utils/calendarEvents'
+import { calendarEntryAppliesToGroup } from './utils/programmingSchedule'
+import { calendarPushStatus, calendarPushSupported, disableCalendarPush, enableCalendarPush } from './services/calendarPush'
 import { mathSubjects, normalizeHierarchySelection } from './data/mathCurriculum'
 import {
   deleteStudentIdentitiesEverywhere,
+  loadStudentIdentitiesForGroup,
   LOCAL_IDENTITY_BACKUP_EVENT,
   saveStudentIdentities,
 } from './services/localStudentIdentity'
@@ -140,8 +144,86 @@ const mathConceptsError = ref('')
 const mathConceptDeleteDialog = ref(false)
 const mathConceptDeleteTarget = ref(null)
 let mathConceptSaveRequested = false
-const calendarNotifications = ref(0)
+const calendarNotifications = computed(() => calendarNotificationCount(calendarEvents.value, currentTime.value, calendarNotificationTeachingDay, calendarNotificationEndOfDay))
 const calendarDialog = ref(false)
+const calendarPushDialog = ref(false)
+const calendarPushEnabled = ref(false)
+const calendarPushBusy = ref(false)
+const calendarPushError = ref('')
+const calendarPushAvailable = calendarPushSupported()
+watch(calendarPushDialog, async (open) => {
+  if (!open || !currentTeacherId.value || !calendarPushAvailable) return
+  calendarPushBusy.value = true; calendarPushError.value = ''
+  try { calendarPushEnabled.value = await calendarPushStatus(currentTeacherId.value) }
+  catch { calendarPushError.value = 'No se ha podido comprobar el estado de las notificaciones.' }
+  finally { calendarPushBusy.value = false }
+})
+async function changeCalendarPush(enabled) {
+  if (!currentTeacherId.value || calendarPushBusy.value) return
+  calendarPushBusy.value = true; calendarPushError.value = ''
+  try {
+    if (enabled) await enableCalendarPush(currentTeacherId.value)
+    else await disableCalendarPush(currentTeacherId.value)
+    calendarPushEnabled.value = enabled
+  } catch (error) { calendarPushError.value = error?.message || 'No se han podido cambiar las notificaciones.' }
+  finally { calendarPushBusy.value = false }
+}
+function handleCalendarPushMessage(event) { if (event.data?.type === 'OPEN_CALENDAR') calendarDialog.value = true }
+const calendarEventDialog = ref(false)
+const calendarManualEvents = ref([])
+const calendarDocuments = ref([])
+const calendarEventSaving = ref(false)
+const calendarEventsError = ref('')
+const calendarEventForm = reactive({ id: '', type: 'interview', title: '', date: '', time: '', location: '', notes: '', groupId: '', studentId: '', interviewMode: 'presencial' })
+const calendarStudentOptionsByGroup = ref({})
+const calendarStudentsLoading = ref(false)
+const calendarStudentsError = ref('')
+const calendarStudentLoads = new Map()
+const calendarEventTypes = [{ title: 'Entrevista', value: 'interview' }, { title: 'Examen', value: 'exam' }, { title: 'Evaluación', value: 'evaluation' }, { title: 'Claustro', value: 'staffMeeting' }, { title: 'Reunión', value: 'meeting' }, { title: 'Otro evento', value: 'other' }]
+const calendarEvents = computed(() => [...calendarManualEvents.value.map((event) => ({ ...event, studentName: calendarStudentOptionsByGroup.value[event.groupId]?.find((student) => student.value === event.studentId)?.name || '' })), ...calendarExamEvents(calendarDocuments.value, teacherGroups.value, scheduleModules.value, programmingDocumentDate)])
+let stopCalendarEvents = null
+let stopCalendarDocuments = null
+watch(currentTeacherId, (teacherId) => {
+  stopCalendarEvents?.(); stopCalendarDocuments?.()
+  stopCalendarEvents = null; stopCalendarDocuments = null
+  calendarManualEvents.value = []; calendarDocuments.value = []; calendarStudentOptionsByGroup.value = {}; calendarStudentLoads.clear()
+  if (!teacherId) return
+  calendarEventsError.value = ''
+  stopCalendarEvents = onSnapshot(collection(db, 'teachers', teacherId, 'calendarEvents'), (snapshot) => {
+    calendarManualEvents.value = snapshot.docs.map((item) => ({ ...item.data(), id: item.id, automatic: false }))
+  }, () => { calendarEventsError.value = 'No se han podido cargar los eventos personales del calendario.' })
+  stopCalendarDocuments = onSnapshot(collection(db, 'documentos'), (snapshot) => {
+    calendarDocuments.value = snapshot.docs.map((item) => ({ ...item.data(), id: item.id }))
+  }, () => { calendarEventsError.value = 'No se han podido cargar los exámenes del calendario.' })
+}, { immediate: true })
+watch(calendarDialog, (open) => { if (!open) { calendarStudentOptionsByGroup.value = {}; calendarStudentLoads.clear() } })
+function eventsOnDate(date) { return date ? calendarEventsForDate(calendarEvents.value, calendarDateKey(date)) : [] }
+function eventsInSlot(date, module) { return calendarEventsForSlot(calendarEvents.value, calendarDateKey(date), module.start, module.end) }
+function openCalendarEvent(date, module, event = null) {
+  if (event?.automatic) return
+  calendarEventsError.value = ''
+  calendarStudentsError.value = ''
+  Object.assign(calendarEventForm, { id: event?.id || '', type: event?.type || 'interview', title: event?.title || '', date: event?.date || calendarDateKey(date), time: event?.time || module.start, location: event?.location || '', notes: event?.notes || '', groupId: event?.groupId || '', studentId: event?.studentId || '', interviewMode: event?.interviewMode === 'telefonica' ? 'telefonica' : 'presencial' })
+  calendarEventDialog.value = true
+}
+async function saveCalendarEvent() {
+  if (!currentTeacherId.value || calendarEventSaving.value || !calendarEventForm.date || !/^\d{2}:\d{2}$/.test(calendarEventForm.time)) return
+  calendarEventSaving.value = true; calendarEventsError.value = ''
+  try {
+    const items = collection(db, 'teachers', currentTeacherId.value, 'calendarEvents')
+    const reference = calendarEventForm.id ? doc(items, calendarEventForm.id) : doc(items)
+    await setDoc(reference, { type: calendarEventForm.type, title: calendarEventForm.title.trim() || calendarEventTypes.find((type) => type.value === calendarEventForm.type)?.title || 'Evento', date: calendarEventForm.date, time: calendarEventForm.time, location: calendarEventForm.location.trim(), notes: calendarEventForm.notes.trim(), groupId: calendarEventForm.type === 'interview' ? calendarEventForm.groupId : '', studentId: calendarEventForm.type === 'interview' ? calendarEventForm.studentId : '', interviewMode: calendarEventForm.type === 'interview' ? calendarEventForm.interviewMode : '', updatedAt: new Date().toISOString() }, { merge: true })
+    calendarEventDialog.value = false
+  } catch (error) { calendarEventsError.value = 'No se ha podido guardar el evento.'; console.error(error) }
+  finally { calendarEventSaving.value = false }
+}
+async function deleteCalendarEvent() {
+  if (!calendarEventForm.id || !currentTeacherId.value || !window.confirm('¿Eliminar este evento del calendario?')) return
+  calendarEventSaving.value = true; calendarEventsError.value = ''
+  try { await deleteDoc(doc(db, 'teachers', currentTeacherId.value, 'calendarEvents', calendarEventForm.id)); calendarEventDialog.value = false }
+  catch (error) { calendarEventsError.value = 'No se ha podido eliminar el evento.'; console.error(error) }
+  finally { calendarEventSaving.value = false }
+}
 const chatNotifications = ref(0)
 const calendarMode = ref('week')
 const shownMonth = ref(new Date())
@@ -159,6 +241,44 @@ const defaultScheduleTimePoints = Object.freeze(['08:15', '09:10', '10:05', '11:
 const scheduleTimePoints = ref([...defaultScheduleTimePoints])
 const schoolCalendar = ref({ types: [], days: {} })
 const teacherGroups = ref([])
+const calendarGroupOptions = computed(() => teacherGroups.value.map((group) => ({ title: [group.nombre, group.asignatura].filter(Boolean).join(' · '), value: group.id })).sort((a, b) => a.title.localeCompare(b.title, 'es', { numeric: true })))
+const calendarStudentOptions = computed(() => calendarStudentOptionsByGroup.value[calendarEventForm.groupId] || [])
+const calendarInterviewGuardians = computed(() => calendarStudentOptions.value.find((student) => student.value === calendarEventForm.studentId)?.guardians || [])
+function calendarEventLabel(event) { return [event.title, event.type === 'interview' && event.interviewMode === 'telefonica' ? 'Telefónica' : '', event.studentName || (event.type === 'interview' && event.studentId ? event.studentId : ''), event.group].filter(Boolean).join(' · ') }
+async function loadCalendarStudents(groupId) {
+  if (!groupId || calendarStudentOptionsByGroup.value[groupId]) return
+  if (calendarStudentLoads.has(groupId)) return calendarStudentLoads.get(groupId)
+  const group = teacherGroups.value.find((item) => item.id === groupId)
+  if (!group) return
+  const teacherId = currentTeacherId.value
+  const request = (async () => {
+    const loadedGroup = group.studentsLoaded ? group : await loadStudentsForGroup(group)
+    const identities = await loadStudentIdentitiesForGroup(loadedGroup)
+    const options = (loadedGroup.alumnos || []).map((student) => {
+      const identity = identities.get(student.id)
+      const name = String(identity?.nombre || identity?.nombreCorto || '').trim()
+      const guardians = (Array.isArray(identity?.tutores) ? identity.tutores : []).filter((guardian) => String(guardian?.telefono || '').trim()).map((guardian) => ({ name: String(guardian.nombre || guardian.parentesco || 'Tutor').trim(), phone: String(guardian.telefono).trim() }))
+      return { value: student.id, name, guardians, title: name || `Sin nombre local · ${student.id}` }
+    }).sort((a, b) => a.title.localeCompare(b.title, 'es', { sensitivity: 'base' }))
+    if (calendarDialog.value && currentTeacherId.value === teacherId) calendarStudentOptionsByGroup.value = { ...calendarStudentOptionsByGroup.value, [groupId]: options }
+  })()
+  calendarStudentLoads.set(groupId, request)
+  try { await request } finally { if (calendarStudentLoads.get(groupId) === request) calendarStudentLoads.delete(groupId) }
+}
+watch([() => calendarEventForm.groupId, () => calendarEventForm.type, calendarEventDialog], async ([groupId, type, open]) => {
+  if (!open || type !== 'interview') return
+  if (!groupId) { calendarStudentsLoading.value = false; return }
+  calendarStudentsLoading.value = true; calendarStudentsError.value = ''
+  try { await loadCalendarStudents(groupId) }
+  catch { if (calendarEventForm.groupId === groupId) calendarStudentsError.value = 'No se han podido cargar los alumnos o sus fichas locales.' }
+  finally { if (calendarEventForm.groupId === groupId) calendarStudentsLoading.value = false }
+})
+watch([calendarManualEvents, teacherGroups, calendarDialog], ([events, , open]) => {
+  if (!open) return
+  for (const groupId of new Set(events.filter((event) => event.type === 'interview' && event.studentId).map((event) => event.groupId).filter(Boolean))) {
+    void loadCalendarStudents(groupId).catch(() => {})
+  }
+})
 const selectedCareerGroupId = ref(null)
 const isLoadingSelectedGroup = ref(false)
 const gradebookRef = ref(null)
@@ -436,6 +556,17 @@ const scheduleModules = computed(() => scheduleTimePoints.value.slice(0, -1).map
   const minutes = timeToMinutes(end) - timeToMinutes(start)
   return { start, end, minutes, break: minutes <= 25 }
 }))
+function calendarNotificationTeachingDay(date) {
+  const entry = schoolCalendarEntryForDate(date)
+  if (!entry || entry.lectivo !== false) return true
+  if (!entry.cursos?.length) return false
+  return !teacherGroups.value.length || teacherGroups.value.some((group) => !calendarEntryAppliesToGroup(entry, group))
+}
+function calendarNotificationEndOfDay(date) {
+  const dayIndex = (date.getDay() + 6) % 7
+  const ends = scheduleBlocks.value.filter((block) => block.dayIndex === dayIndex).map((block) => scheduleModules.value[block.moduleIndex]?.end).filter(Boolean).sort()
+  return ends.at(-1) || scheduleModules.value.at(-1)?.end || '15:00'
+}
 function getMonthDays(date) {
   const year = date.getFullYear()
   const month = date.getMonth()
@@ -4428,6 +4559,7 @@ function copyScheduleBlock(dayIndex, moduleIndex) {
 }
 
 function handleScheduleCellClick(dayIndex, moduleIndex) {
+  if (!scheduleConfigMode.value) { openCalendarEvent(weekDays.value[dayIndex], scheduleModules.value[moduleIndex]); return }
   if (scheduleClipboard.value) {
     if (!isScheduleCopySource(dayIndex, moduleIndex)) void pasteScheduleBlock(dayIndex, moduleIndex)
     return
@@ -5223,6 +5355,11 @@ function protectUnsavedEditors(event) {
 }
 
 onMounted(() => {
+  navigator.serviceWorker?.addEventListener('message', handleCalendarPushMessage)
+  if (new URLSearchParams(window.location.search).get('calendar') === '1') {
+    calendarDialog.value = true
+    const url = new URL(window.location.href); url.searchParams.delete('calendar'); window.history.replaceState(window.history.state, '', url)
+  }
   stopAuthWatch = onAuthStateChanged(auth, async (user) => {
     const sequence = ++authSessionSequence
     try {
@@ -5246,6 +5383,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  navigator.serviceWorker?.removeEventListener('message', handleCalendarPushMessage)
+  stopCalendarEvents?.()
+  stopCalendarDocuments?.()
   stopAuthWatch?.()
   window.clearInterval(currentTimeInterval)
   window.cancelAnimationFrame(exerciseScrollFrame)
@@ -5370,7 +5510,7 @@ onBeforeUnmount(() => {
           </template>
         </v-tooltip>
         <v-tooltip text="Guardar ejercicio" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-content-save-outline" variant="text" class="mr-3" aria-label="Guardar ejercicio" :disabled="!exerciseEditor.enunciado.trim() || isDeletingExercise || isGeneratingVariation || exerciseVisuals.busy || isCompiling || isUploadingExerciseFiles" :loading="isSavingExercise" @click="saveExercise" /></template></v-tooltip>
-        <v-tooltip text="Calendario" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="calendarDialog = true" /></template></v-tooltip>
+        <v-tooltip text="Calendario" location="bottom"><template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="calendarDialog = true" /></v-badge></template></v-tooltip>
       </template>
       <template v-else-if="active === 'Matemáticas'">
         <v-tooltip :text="mathConceptConfigurationMode ? 'Salir de la configuración' : 'Configurar mapa de contenidos'" location="bottom">
@@ -5533,7 +5673,7 @@ onBeforeUnmount(() => {
               <v-btn v-bind="props" icon="mdi-cog-outline" rounded="circle" :color="studentDetailConfigurationMode ? 'primary' : undefined" :variant="studentDetailConfigurationMode ? 'tonal' : 'text'" class="mr-2" aria-label="Configurar datos del alumno" @click="toggleStudentDetailConfiguration" />
             </template>
           </v-tooltip>
-          <v-tooltip text="Calendario" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="calendarDialog = true" /></template></v-tooltip>
+          <v-tooltip text="Calendario" location="bottom"><template #activator="{ props }"><v-badge :content="calendarNotifications" :model-value="calendarNotifications > 0" color="primary" offset-x="7" offset-y="7"><v-btn v-bind="props" icon="mdi-calendar-month-outline" variant="text" aria-label="Calendario" @click="calendarDialog = true" /></v-badge></template></v-tooltip>
         </template>
         <template v-else>
         <v-tooltip v-if="groupView === 'evaluation' || groupView === 'classroom'" :text="gradebookConfigurationMode ? 'Finalizar y guardar configuración' : 'Configurar cuaderno'" location="bottom">
@@ -6292,8 +6432,10 @@ onBeforeUnmount(() => {
             <v-btn value="week">Semana</v-btn><v-btn value="month">Mes</v-btn><v-btn value="year">Curso</v-btn>
           </v-btn-toggle>
           <v-spacer />
+          <v-tooltip text="Notificaciones del calendario" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-bell-outline" variant="text" aria-label="Notificaciones del calendario" @click="calendarPushDialog = true" /></template></v-tooltip>
           <v-btn icon="mdi-close" variant="text" aria-label="Cerrar calendario" @click="calendarDialog = false" />
         </header>
+        <v-alert v-if="calendarEventsError && !calendarEventDialog" type="error" density="compact">{{ calendarEventsError }}</v-alert>
         <section class="calendar-workspace" aria-label="Calendario">
           <div v-if="calendarMode === 'month'" class="calendar-grid" :style="{ '--calendar-weeks': calendarDays.length / 7 }">
             <div v-for="day in ['L', 'M', 'X', 'J', 'V', 'S', 'D']" :key="day" class="calendar-weekday">{{ day }}</div>
@@ -6303,6 +6445,7 @@ onBeforeUnmount(() => {
               <span v-if="day && displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))?.mensaje" class="calendar-day-message">{{ displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day)).mensaje }}</span>
               <span v-if="day && displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))?.lectivo === false" class="calendar-day-status">No lectivo</span>
               <span v-if="day && displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))?.cursos?.length" class="calendar-day-courses">{{ calendarTypeCourses(displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))) }}</span>
+              <div v-if="day" class="calendar-day-events"><span v-for="event in eventsOnDate(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))" :key="event.id" :class="['calendar-event-chip', `calendar-event-${event.type}`]" :title="calendarEventLabel(event)">{{ event.time }} {{ calendarEventLabel(event) }}</span></div>
             </div>
           </div>
           <div v-else-if="calendarMode === 'week'" class="week-calendar" :class="{ 'schedule-configuring': scheduleConfigMode }">
@@ -6317,6 +6460,8 @@ onBeforeUnmount(() => {
                   <small>{{ displayedSchoolCalendarEntry(date).lectivo === false ? 'No lectivo' : 'Lectivo' }}</small>
                   <small v-if="displayedSchoolCalendarEntry(date).cursos?.length">{{ calendarTypeCourses(displayedSchoolCalendarEntry(date)) }}</small>
                 </span>
+                <small v-for="event in eventsOnDate(date).filter(item => item.automatic && !item.time)" :key="event.id" class="calendar-unscheduled">{{ event.title }} · {{ event.group }} (sin horario)</small>
+                <button v-for="event in eventsOnDate(date).filter(item => !item.automatic && item.time && !scheduleModules.some(module => item.time >= module.start && item.time < module.end))" :key="event.id" type="button" :class="['calendar-event-chip', `calendar-event-${event.type}`]" @click.stop="openCalendarEvent(date, { start: event.time }, event)">{{ event.time }} {{ calendarEventLabel(event) }}</button>
               </div>
             </div>
             <div v-for="(module, moduleIndex) in scheduleModules" :key="`${moduleIndex}-${module.start}-${module.end}`" class="schedule-row" :class="{ 'schedule-break': module.break }" :style="{ '--duration': module.minutes }">
@@ -6378,9 +6523,9 @@ onBeforeUnmount(() => {
                   'schedule-cell-copy-target': scheduleClipboard && !isScheduleCopySource(dayIndex, moduleIndex),
                 }"
                 :style="scheduleCellStyle(scheduleBlock(dayIndex, moduleIndex))"
-                :aria-label="scheduleConfigMode ? `Configurar ${new Intl.DateTimeFormat('es-ES', { weekday: 'long' }).format(date)}, ${module.start}` : undefined"
-                :role="scheduleConfigMode ? 'button' : undefined"
-                :tabindex="scheduleConfigMode ? 0 : -1"
+                :aria-label="`${scheduleConfigMode ? 'Configurar horario' : 'Añadir evento'}, ${new Intl.DateTimeFormat('es-ES', { weekday: 'long' }).format(date)}, ${module.start}`"
+                role="button"
+                tabindex="0"
                 @click="handleScheduleCellClick(dayIndex, moduleIndex)"
                 @keydown.enter.prevent="handleScheduleCellClick(dayIndex, moduleIndex)"
                 @keydown.space.prevent="handleScheduleCellClick(dayIndex, moduleIndex)"
@@ -6392,6 +6537,12 @@ onBeforeUnmount(() => {
                     class="schedule-block-subject"
                   >{{ scheduleBlock(dayIndex, moduleIndex).tutorType ? scheduleTutorOptions.find((option) => option.value === scheduleBlock(dayIndex, moduleIndex).tutorType)?.title : scheduleBlock(dayIndex, moduleIndex).subject }}</span>
                 </span>
+                <div v-if="!scheduleConfigMode && eventsInSlot(date, module).length" class="calendar-slot-events">
+                  <template v-for="event in eventsInSlot(date, module)" :key="event.id">
+                    <span v-if="event.automatic" :class="['calendar-event-chip', `calendar-event-${event.type}`]" :title="`${event.title} · ${event.group}${event.location ? ' · ' + event.location : ''}`">{{ event.time }} {{ event.title }} · {{ event.group }}</span>
+                    <button v-else type="button" :class="['calendar-event-chip', `calendar-event-${event.type}`]" :title="[calendarEventLabel(event), event.location, event.notes].filter(Boolean).join(' · ')" @click.stop="openCalendarEvent(date, module, event)" @keydown.stop>{{ event.time }} {{ calendarEventLabel(event) }}</button>
+                  </template>
+                </div>
                 <span v-if="scheduleConfigMode" class="schedule-cell-actions">
                   <button
                     v-if="scheduleBlock(dayIndex, moduleIndex)"
@@ -6425,23 +6576,74 @@ onBeforeUnmount(() => {
                   v-for="(day, index) in getMonthDays(month)"
                   :key="index"
                   location="top"
-                  :disabled="!academicCalendarEntry(month, day)"
+                  :disabled="!academicCalendarEntry(month, day) && (!day || !eventsOnDate(new Date(month.getFullYear(), month.getMonth(), day)).length)"
                   content-class="school-calendar-tooltip"
                   :content-props="{ style: courseCalendarTooltipStyle(academicCalendarEntry(month, day)) }"
                 >
                   <template #activator="{ props }">
-                    <button v-bind="props" type="button" class="academic-day" :class="{ 'academic-empty': !day, 'academic-weekend': index % 7 >= 5, 'academic-today': day && month.getMonth() === new Date().getMonth() && month.getFullYear() === new Date().getFullYear() && day === new Date().getDate(), 'academic-day-configurable': courseCalendarConfigMode }" :style="academicCalendarDayStyle(month, day)" :disabled="!day || new Date(month.getFullYear(), month.getMonth(), day).getDay() === 0 || new Date(month.getFullYear(), month.getMonth(), day).getDay() === 6" @click="openCourseCalendarDialog(month, day)">
+                    <button v-bind="props" type="button" class="academic-day" :class="{ 'academic-empty': !day, 'academic-weekend': index % 7 >= 5, 'academic-today': day && month.getMonth() === new Date().getMonth() && month.getFullYear() === new Date().getFullYear() && day === new Date().getDate(), 'academic-day-configurable': courseCalendarConfigMode }" :style="academicCalendarDayStyle(month, day)" :disabled="!day || (courseCalendarConfigMode && (new Date(month.getFullYear(), month.getMonth(), day).getDay() === 0 || new Date(month.getFullYear(), month.getMonth(), day).getDay() === 6))" @click="openCourseCalendarDialog(month, day)">
                       <span>{{ day }}</span>
+                      <span v-if="day && eventsOnDate(new Date(month.getFullYear(), month.getMonth(), day)).length" class="academic-event-dot" />
                     </button>
                   </template>
                   <div class="school-calendar-tooltip-content">
                     <span v-for="(line, lineIndex) in courseCalendarTooltipLines(academicCalendarEntry(month, day))" :key="lineIndex" class="school-calendar-tooltip-line">{{ line }}</span>
+                    <span v-for="event in day ? eventsOnDate(new Date(month.getFullYear(), month.getMonth(), day)) : []" :key="event.id" class="school-calendar-tooltip-line">{{ event.time }} {{ calendarEventLabel(event) }}</span>
                   </div>
                 </v-tooltip>
               </div>
             </section>
           </div>
         </section>
+      </v-card>
+    </v-dialog>
+
+    <v-dialog v-model="calendarPushDialog" max-width="480">
+      <v-card rounded="sm">
+        <v-card-title>Notificaciones del calendario</v-card-title>
+        <v-card-text>
+          <p>Recibirás un aviso a las 18:00 del día anterior cuando tengas eventos. El aviso no incluye nombres, teléfonos ni comentarios.</p>
+          <p class="mt-3">Activa las notificaciones en cada dispositivo en el que quieras recibirlas. En iPhone y iPad, añade primero Neope a la pantalla de inicio y ábrela desde allí.</p>
+          <v-alert v-if="!calendarPushAvailable" type="info" density="compact" class="mt-4">Este navegador no admite notificaciones en este contexto. Comprueba los permisos del navegador y, en iPhone o iPad, abre Neope desde la pantalla de inicio.</v-alert>
+          <v-alert v-if="calendarPushError" type="error" density="compact" class="mt-4">{{ calendarPushError }}</v-alert>
+        </v-card-text>
+        <v-card-actions><v-spacer /><v-btn variant="text" @click="calendarPushDialog = false">Cerrar</v-btn><v-btn v-if="calendarPushAvailable" color="primary" variant="tonal" :loading="calendarPushBusy" @click="changeCalendarPush(!calendarPushEnabled)">{{ calendarPushEnabled ? 'Desactivar en este dispositivo' : 'Activar en este dispositivo' }}</v-btn></v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <v-dialog v-model="calendarEventDialog" max-width="520">
+      <v-card rounded="sm">
+        <v-card-title>{{ calendarEventForm.id ? 'Editar evento' : 'Nuevo evento' }}</v-card-title>
+        <v-card-text>
+          <v-alert v-if="calendarEventsError" type="error" density="compact" class="mb-3">{{ calendarEventsError }}</v-alert>
+          <v-select v-model="calendarEventForm.type" :items="calendarEventTypes" label="Tipo de evento" />
+          <template v-if="calendarEventForm.type === 'interview'">
+            <v-select v-model="calendarEventForm.groupId" :items="calendarGroupOptions" label="Curso y grupo" clearable @update:model-value="calendarEventForm.studentId = ''" />
+            <v-autocomplete v-model="calendarEventForm.studentId" :items="calendarStudentOptions" label="Alumno" :disabled="!calendarEventForm.groupId" :loading="calendarStudentsLoading" clearable no-data-text="No hay alumnos disponibles" />
+            <v-select v-model="calendarEventForm.interviewMode" :items="[{ title: 'Presencial', value: 'presencial' }, { title: 'Telefónica', value: 'telefonica' }]" label="Modalidad" />
+            <div v-if="calendarEventForm.interviewMode === 'telefonica' && calendarEventForm.studentId" class="calendar-interview-phones mb-4">
+              <div class="text-caption">Teléfonos de los tutores</div>
+              <div v-if="calendarStudentsLoading" class="text-body-2">Cargando teléfonos locales…</div>
+              <template v-else-if="calendarInterviewGuardians.length"><div v-for="(guardian, index) in calendarInterviewGuardians" :key="index" class="text-body-2">{{ guardian.name }}: <a :href="`tel:${guardian.phone}`">{{ guardian.phone }}</a></div></template>
+              <div v-else class="text-body-2">No hay teléfonos de tutores guardados en este dispositivo.</div>
+            </div>
+            <v-alert v-if="calendarStudentsError" type="warning" density="compact" class="mb-3">{{ calendarStudentsError }}</v-alert>
+            <p class="text-caption mb-3">Los nombres se consultan en las fichas locales de este dispositivo.</p>
+          </template>
+          <v-text-field v-model="calendarEventForm.title" label="Título (opcional)" />
+          <div class="calendar-event-form-datetime">
+            <v-text-field v-model="calendarEventForm.date" label="Fecha" type="date" />
+            <v-text-field v-model="calendarEventForm.time" label="Hora" type="time" />
+          </div>
+          <v-text-field v-model="calendarEventForm.location" label="Lugar (opcional)" />
+          <v-textarea v-model="calendarEventForm.notes" label="Comentario (opcional)" rows="2" auto-grow />
+        </v-card-text>
+        <v-card-actions>
+          <v-btn v-if="calendarEventForm.id" color="error" variant="text" :disabled="calendarEventSaving" @click="deleteCalendarEvent">Eliminar</v-btn>
+          <v-spacer />
+          <v-btn variant="text" :disabled="calendarEventSaving" @click="calendarEventDialog = false">Cancelar</v-btn>
+          <v-btn color="primary" variant="flat" :loading="calendarEventSaving" :disabled="!calendarEventForm.date || !calendarEventForm.time" @click="saveCalendarEvent">Guardar</v-btn>
+        </v-card-actions>
       </v-card>
     </v-dialog>
 

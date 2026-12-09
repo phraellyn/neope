@@ -7,6 +7,7 @@ import { getStorage } from 'firebase-admin/storage'
 import { getAuth } from 'firebase-admin/auth'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+export { getCalendarPushPublicKey, sendCalendarReminders } from './calendarPush.js'
 export {
   acceptTeacherInvitation,
   bootstrapAdminAccount,
