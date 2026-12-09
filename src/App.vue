@@ -151,22 +151,28 @@ const calendarPushEnabled = ref(false)
 const calendarPushBusy = ref(false)
 const calendarPushError = ref('')
 const calendarPushAvailable = calendarPushSupported()
-watch(calendarPushDialog, async (open) => {
-  if (!open || !currentTeacherId.value || !calendarPushAvailable) return
+let calendarPushStatusRequest = 0
+let calendarPushChanging = false
+watch([calendarDialog, calendarPushDialog, currentTeacherId], async ([calendarOpen, settingsOpen, teacherId]) => {
+  if (calendarPushChanging) return
+  const request = ++calendarPushStatusRequest
+  if (!teacherId) { calendarPushEnabled.value = false; calendarPushBusy.value = false; return }
+  if ((!calendarOpen && !settingsOpen) || !calendarPushAvailable) { calendarPushBusy.value = false; return }
   calendarPushBusy.value = true; calendarPushError.value = ''
-  try { calendarPushEnabled.value = await calendarPushStatus(currentTeacherId.value) }
-  catch { calendarPushError.value = 'No se ha podido comprobar el estado de las notificaciones.' }
-  finally { calendarPushBusy.value = false }
+  try { const enabled = await calendarPushStatus(teacherId); if (request === calendarPushStatusRequest) calendarPushEnabled.value = enabled }
+  catch { if (request === calendarPushStatusRequest) { calendarPushEnabled.value = false; calendarPushError.value = 'No se ha podido comprobar el estado de las notificaciones.' } }
+  finally { if (request === calendarPushStatusRequest) calendarPushBusy.value = false }
 })
 async function changeCalendarPush(enabled) {
   if (!currentTeacherId.value || calendarPushBusy.value) return
+  calendarPushChanging = true
   calendarPushBusy.value = true; calendarPushError.value = ''
   try {
     if (enabled) await enableCalendarPush(currentTeacherId.value)
     else await disableCalendarPush(currentTeacherId.value)
     calendarPushEnabled.value = enabled
   } catch (error) { calendarPushError.value = error?.message || 'No se han podido cambiar las notificaciones.' }
-  finally { calendarPushBusy.value = false }
+  finally { calendarPushBusy.value = false; calendarPushChanging = false }
 }
 function handleCalendarPushMessage(event) { if (event.data?.type === 'OPEN_CALENDAR') calendarDialog.value = true }
 const calendarEventDialog = ref(false)
@@ -6432,7 +6438,7 @@ onBeforeUnmount(() => {
             <v-btn value="week">Semana</v-btn><v-btn value="month">Mes</v-btn><v-btn value="year">Curso</v-btn>
           </v-btn-toggle>
           <v-spacer />
-          <v-tooltip text="Notificaciones del calendario" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-bell-outline" variant="text" aria-label="Notificaciones del calendario" @click="calendarPushDialog = true" /></template></v-tooltip>
+          <v-tooltip :text="calendarPushEnabled ? 'Notificaciones activadas en este dispositivo' : 'Notificaciones del calendario'" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-bell-outline" variant="text" :color="calendarPushEnabled ? 'success' : undefined" :aria-label="calendarPushEnabled ? 'Notificaciones activadas en este dispositivo' : 'Notificaciones del calendario'" @click="calendarPushDialog = true" /></template></v-tooltip>
           <v-btn icon="mdi-close" variant="text" aria-label="Cerrar calendario" @click="calendarDialog = false" />
         </header>
         <v-alert v-if="calendarEventsError && !calendarEventDialog" type="error" density="compact">{{ calendarEventsError }}</v-alert>
