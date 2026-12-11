@@ -39,6 +39,7 @@ import { showAppErrorToast } from '../composables/useAppErrorToast'
 import { syncDocumentAssessment } from '../services/documentAssessmentRepository'
 import { assessmentExerciseModel } from '../utils/documentAssessmentMatrix'
 import { documentAssessmentLabels } from '../../functions/documentAssessmentLabels'
+import { exerciseVersionIdAt, resolveDocumentExerciseVersion, resolveExerciseVersionReference } from '../../functions/exerciseVersionReference'
 import { normalizedAssessmentSections, isValidAssessmentSection } from '../utils/documentAssessmentEditor'
 import {
   DOCUMENT_CONTENT_SOURCE_TYPES,
@@ -1142,7 +1143,7 @@ async function editDraft(draft) {
   optionalRequiredCount.value = state.optionalRequiredCount || 1
   currentStep.value = Math.min(Number(state.currentStep) || 1, 2)
   maxVisitedStep.value = Math.max(currentStep.value, Math.min(Number(state.maxVisitedStep) || 1, 2))
-  exerciseQueue.value.forEach((item) => { if (item.exerciseId) selectedVersions[item.exerciseId] = item.version || 0 })
+  exerciseQueue.value.forEach((item) => { if (item.exerciseId) selectedVersions[item.exerciseId] = Math.max(0, queueVersionIndex(item)) })
   mode.value = 'editor'
   documentEditorBaseline.value = '__draft__'
   restoringDraft = false
@@ -1404,7 +1405,7 @@ function alignedSnapshot(item, alignments, curriculum) {
     assessment.segments[segmentId] = entry.achievements || []
   })
   const aggregated = aggregateExerciseStructure(structure)
-  const active = activeVersion(original, item.version)
+  const active = activeVersion(original, queueVersionIndex(item))
   const code = buildExerciseLatex(aggregated)
   return {
     ...original,
@@ -1938,7 +1939,8 @@ function selectedVersionFor(exercise) {
 
 function activeVersion(exercise, version = selectedVersionFor(exercise)) {
   if (!exercise) return null
-  return version === 0 ? exercise : exercise.variaciones?.[version - 1] || exercise
+  if (version < 0) return null
+  return version === 0 ? exercise : exercise.variaciones?.[version - 1] || null
 }
 
 function versionPublished(exercise) {
@@ -1978,7 +1980,7 @@ function metricsForVersion(exercise, version = selectedVersionFor(exercise)) {
 }
 
 function activePdf(exercise) {
-  return activeVersion(exercise).pdf?.enunciado || ''
+  return activeVersion(exercise)?.pdf?.enunciado || ''
 }
 
 function activePdfAspectRatio(exercise) {
@@ -2027,6 +2029,7 @@ function setSelectedVersion(exercise, version) {
   const queued = exerciseQueue.value.find((item) => item.exerciseId === exercise.id)
   if (queued) {
     queued.version = version
+    queued.versionId = exerciseVersionIdAt(exercise, version)
     queued.metrics = metricsForVersion(exercise, version)
     invalidateContentPreview()
     return
@@ -2038,6 +2041,7 @@ function setQueueBlockVersion(item, version) {
   const exercise = exerciseForQueue(item)
   if (!exercise || !activeVersion(exercise, version)) return
   item.version = version
+  item.versionId = exerciseVersionIdAt(exercise, version)
   item.metrics = metricsForVersion(exercise, version)
   selectedVersions[exercise.id] = version
   invalidateContentPreview()
@@ -2073,7 +2077,17 @@ function statementCode(code = '') {
 }
 
 function exerciseForQueue(item) {
-  return item?.snapshot || props.exercises.find((exercise) => exercise.id === item.exerciseId) || null
+  const exercise = item?.snapshot || props.exercises.find((candidate) => candidate.id === item.exerciseId) || null
+  if (!exercise || item?.snapshot) return exercise
+  const resolved = resolveExerciseVersionReference(exercise, item)
+  if (!resolved?.archived) return exercise
+  // Mantiene disponible para documentos anteriores una versión ya separada,
+  // sin volver a ofrecerla como variante en el banco.
+  return { ...exercise, ...resolved.version, id: exercise.id, versionId: resolved.versionId, variaciones: [] }
+}
+
+function queueVersionIndex(item, exercise = exerciseForQueue(item)) {
+  return resolveDocumentExerciseVersion(exercise, item)?.index ?? -1
 }
 
 function exerciseImageFiles(exercise, version = selectedVersionFor(exercise)) {
@@ -2165,9 +2179,11 @@ function directSourceCodeForTemplate(code, template) {
 function queueExerciseCode(item, template = selectedTemplate.value) {
   const exercise = exerciseForQueue(item)
   if (!exercise) return ''
-  const sourceVersion = activeVersion(exercise, item.version)
-  const structure = versionStructure(exercise, item.version)
-  const metrics = item.metrics || metricsForVersion(exercise, item.version)
+  const versionIndex = queueVersionIndex(item)
+  if (versionIndex < 0) throw new Error('No se encuentra la versión guardada de un ejercicio. Selecciona una versión disponible.')
+  const sourceVersion = activeVersion(exercise, versionIndex)
+  const structure = versionStructure(exercise, versionIndex)
+  const metrics = item.metrics || metricsForVersion(exercise, versionIndex)
   if (structure.apartados.length) {
     structure.apartados.forEach((apartado, index) => {
       apartado.puntuacion = Number(metrics.apartados?.[index]?.puntuacion) || 0
@@ -2190,7 +2206,7 @@ function queueExerciseCode(item, template = selectedTemplate.value) {
     includeCriteria: false,
     includeInfo: infoEnabledForTemplate(template),
   }) || statementCode(sourceVersion?.enunciado || '')
-  const exerciseCode = rewriteExerciseImageReferences(adaptExerciseEnvironmentsToTemplate(code, template), exercise, item.version)
+  const exerciseCode = rewriteExerciseImageReferences(adaptExerciseEnvironmentsToTemplate(code, template), exercise, versionIndex)
   if (!item.pageBreakBefore) return exerciseCode
   const pageBreak = templateDefinesCommand(template, 'salto') ? '\\salto' : '\\newpage'
   return `${pageBreak}\n${exerciseCode}`
@@ -2198,7 +2214,7 @@ function queueExerciseCode(item, template = selectedTemplate.value) {
 
 function queueExercisePdf(item) {
   const exercise = exerciseForQueue(item)
-  const active = activeVersion(exercise, item.version)
+  const active = activeVersion(exercise, queueVersionIndex(item))
   return pdfReferenceUrl(active?.pdf?.statement) || pdfReferenceUrl(active?.pdf?.enunciado) || queueStructure(item).pdfenunciadocompleto || ''
 }
 
@@ -2209,8 +2225,8 @@ const assessmentPreviewExercises = computed(() => {
   const labels = documentAssessmentLabels({ plantillas: selectedTemplates.value, content: documentContent.value }, selectedExercises.value)
   return selectedExercises.value.map((item, index) => {
     const exercise = exerciseForQueue(item)
-    const active = activeVersion(exercise, item.version)
-    const structure = versionStructure(exercise, item.version)
+    const active = activeVersion(exercise, queueVersionIndex(item))
+    const structure = versionStructure(exercise, queueVersionIndex(item))
     return assessmentExerciseModel({
       exerciseId: item.exerciseId,
       sourceBlockId: item.blockId,
@@ -2241,9 +2257,13 @@ function ensureAssessmentSnapshots(loadedExercises = new Map()) {
   selectedExercises.value.forEach((item) => {
     if (!item.snapshot) {
       const original = props.exercises.find((exercise) => exercise.id === item.exerciseId) || loadedExercises.get(item.exerciseId)
-      const active = activeVersion(original, item.version)
-      if (!item.metrics) item.metrics = metricsForVersion(original, item.version)
-      const structure = structureWithQueueMetrics(item, versionStructure(original, item.version))
+      const resolved = resolveDocumentExerciseVersion(original, item)
+      const source = resolved?.archived ? { ...original, ...resolved.version, variaciones: [] } : original
+      const versionIndex = resolved?.archived ? 0 : (resolved?.index ?? -1)
+      if (versionIndex < 0) throw new Error('No se encuentra la versión guardada de un ejercicio.')
+      const active = activeVersion(source, versionIndex)
+      if (!item.metrics) item.metrics = metricsForVersion(source, versionIndex)
+      const structure = structureWithQueueMetrics(item, versionStructure(source, versionIndex))
       item.snapshot = {
         ...(original || {}),
         ...(active || {}),
@@ -2334,7 +2354,7 @@ function addExercise(exercise, section = 'required') {
     ;[item] = exerciseQueue.value.splice(existingIndex, 1)
   } else {
     const version = selectedVersionFor(exercise)
-    item = createExerciseDocumentBlock(exercise.id, { version, metrics: metricsForVersion(exercise, version) })
+    item = createExerciseDocumentBlock(exercise.id, { version, versionId: exerciseVersionIdAt(exercise, version), metrics: metricsForVersion(exercise, version) })
   }
   item.section = 'required'
   exerciseQueue.value.push(item)
@@ -2343,7 +2363,7 @@ function addExercise(exercise, section = 'required') {
 }
 
 function updateQueueMetric(item, field, value, apartadoIndex = null) {
-  if (!item.metrics) item.metrics = metricsForVersion(exerciseForQueue(item), item.version)
+  if (!item.metrics) item.metrics = metricsForVersion(exerciseForQueue(item), queueVersionIndex(item))
   const number = Math.max(0, Number(String(value ?? '').replace(',', '.')) || 0)
   const normalized = field === 'puntuacion' ? Math.round(number * 4) / 4 : Math.round(number)
   if (typeof apartadoIndex === 'number' && item.metrics.apartados?.[apartadoIndex]) {
@@ -2356,17 +2376,18 @@ function updateQueueMetric(item, field, value, apartadoIndex = null) {
 }
 
 function queueMetrics(item) {
-  return item.metrics || metricsForVersion(exerciseForQueue(item), item.version)
+  return item.metrics || metricsForVersion(exerciseForQueue(item), queueVersionIndex(item))
 }
 
 function queueStructure(item) {
   const exercise = exerciseForQueue(item)
-  const active = activeVersion(exercise, item.version)
+  const versionIndex = queueVersionIndex(item)
+  const active = activeVersion(exercise, versionIndex)
   const source = active?.codigo || active?.enunciado || ''
   const cached = queueStructureCache.get(item)
-  if (cached?.version === item.version && cached.source === source) return cached.structure
-  const structure = versionStructure(exercise, item.version)
-  queueStructureCache.set(item, { version: item.version, source, structure })
+  if (cached?.version === versionIndex && cached.source === source) return cached.structure
+  const structure = versionStructure(exercise, versionIndex)
+  queueStructureCache.set(item, { version: versionIndex, source, structure })
   return structure
 }
 
@@ -2593,7 +2614,7 @@ function dropOnQueueSection(event, section, targetBlockId = null, containerBlock
     const exercise = props.exercises.find((item) => item.id === payload.exerciseId)
     if (exercise) {
       const version = selectedVersionFor(exercise)
-      const item = createExerciseDocumentBlock(exercise.id, { version, metrics: metricsForVersion(exercise, version) })
+      const item = createExerciseDocumentBlock(exercise.id, { version, versionId: exerciseVersionIdAt(exercise, version), metrics: metricsForVersion(exercise, version) })
       const targetIndex = targetBlockId ? destination.findIndex((candidate) => candidate.blockId === targetBlockId) : -1
       destination.splice(targetIndex < 0 ? destination.length : targetIndex, 0, item)
       exerciseQueue.value = [...exerciseQueue.value]
@@ -2811,7 +2832,7 @@ async function grayscaleLogoAsset(url) {
 
 function documentAssetSignature() {
   const exerciseFiles = selectedExercises.value
-    .flatMap((item) => [...exerciseImageFiles(exerciseForQueue(item), item.version), ...historicalExerciseImages(exerciseForQueue(item), item.version)].map((file) => `${item.exerciseId}:${item.version}:${file.path}:${file.url}`))
+    .flatMap((item) => [...exerciseImageFiles(exerciseForQueue(item), queueVersionIndex(item)), ...historicalExerciseImages(exerciseForQueue(item), queueVersionIndex(item))].map((file) => `${item.exerciseId}:${item.version}:${file.path}:${file.url}`))
   const directFiles = sourceFiles.value.map((file) => [file.id, file.name, file.size, file.url || ''].join(':'))
   const signatureFiles = teacherSignatureImages.value.map((image) => `${image.path || image.id}:${image.url}`)
   return [currentCenterLogo.value, ...signatureFiles, ...exerciseFiles, ...directFiles, JSON.stringify(documentContent.value.source.options?.retainedAssets || {})].join('|')
@@ -2836,11 +2857,11 @@ async function documentAssets(blocks = exerciseQueue.value, codes = Object.value
   }
   flattenVariationBlocks(blocks).forEach((item) => {
     const exercise = exerciseForQueue(item)
-    exerciseImageFiles(exercise, item.version).forEach((file, index) => {
+    exerciseImageFiles(exercise, queueVersionIndex(item)).forEach((file, index) => {
       assets[documentExerciseAssetName(exercise, file, index)] = { url: file.url }
     })
     // Saved editable code can still refer to a replaced image or a legacy filename.
-    ;[...historicalExerciseImages(exercise, item.version), ...exerciseImageFiles(exercise, item.version)].forEach((file, index) => {
+    ;[...historicalExerciseImages(exercise, queueVersionIndex(item)), ...exerciseImageFiles(exercise, queueVersionIndex(item))].forEach((file, index) => {
       for (const name of [documentExerciseAssetName(exercise, file, index), legacyDocumentExerciseAssetName(exercise, file, index)]) {
         if (!assets[name] && storedImageNames.has(imageReferenceName(name))) assets[name] = { url: file.url }
       }
@@ -3254,8 +3275,12 @@ async function assessmentModelsForDocument(documentData) {
       exercise = { id: snapshot.id, ...snapshot.data() }
     }
     const version = Number(reference.version) || 0
-    const active = activeVersion(exercise, version)
-    const structure = versionStructure(exercise, version)
+    const resolved = resolveDocumentExerciseVersion(exercise, reference)
+    if (!resolved) return null
+    const active = resolved.version
+    const structure = resolved.archived
+      ? versionStructure({ ...exercise, ...resolved.version, variaciones: [] }, 0)
+      : versionStructure(exercise, resolved.index)
     return assessmentExerciseModel({
       exerciseId: reference.exerciseId,
       sourceBlockId: reference.blockId || '',
@@ -3852,7 +3877,7 @@ function editDocument(documentData) {
   }))
   optionalRequiredCount.value = Number(documentData.optativos?.elegir) || 1
   normalizeQueueSections()
-  exerciseQueue.value.forEach((item) => { selectedVersions[item.exerciseId] = item.version })
+  exerciseQueue.value.forEach((item) => { selectedVersions[item.exerciseId] = Math.max(0, queueVersionIndex(item)) })
   previewUrl.value = documentData.pdf?.url || ''
   previewCode.value = documentData.codigo || ''
   documentCode.value = documentData.codigo || generatedCode()
@@ -3969,6 +3994,7 @@ function documentAssessmentItem(documentId) {
         .map((item, order) => ({
           exerciseId: item.exerciseId,
           version: Number(item.version) || 0,
+          ...(item.versionId ? { versionId: item.versionId } : {}),
           order,
           ...(item.blockId ? { blockId: item.blockId } : {}),
         })),
@@ -4134,6 +4160,15 @@ async function saveDocument() {
     const primaryPdf = uploadedPdfs[0]
     if (!primaryPdf) return
     const now = new Date().toISOString()
+    // Completa de forma gradual los documentos antiguos al volver a guardarlos.
+    // Nunca se inventa el identificador de una variante aún no persistida.
+    selectedExercises.value.forEach((item) => {
+      if (!item.versionId) {
+        const exercise = exerciseForQueue(item)
+        const id = resolveExerciseVersionReference(exercise, item)?.versionId
+        if (id) item.versionId = id
+      }
+    })
     const assessmentItem = documentAssessmentItem(reference.id)
     const data = {
       plantilla: {
@@ -4882,7 +4917,7 @@ defineExpose({
                     />
                     <ExerciseVariantSelector
                       v-if="!isTool(item)"
-                      :model-value="item.version"
+                      :model-value="queueVersionIndex(item)"
                       :variations="exerciseForQueue(item)?.variaciones || []"
                       :readiness="documentExerciseVersionReadiness(exerciseForQueue(item))"
                       compact

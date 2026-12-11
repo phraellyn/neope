@@ -9,6 +9,7 @@ import {
   parseExerciseLatex,
 } from '../utils/exerciseStructure'
 import { resolveDocumentAssessmentReferences } from '../utils/documentAssessmentReferences'
+import { resolveDocumentExerciseVersion } from '../../functions/exerciseVersionReference'
 import { calculateCompetencyProgress } from '../utils/studentCompetencyProgress'
 
 function clone(value, fallback = null) {
@@ -73,7 +74,8 @@ async function loadDocumentAchievements(group) {
       const exercise = reference.snapshot || await loadExercise(reference.exerciseId)
       if (!exercise) return []
       const version = Number(reference.version) || 0
-      const source = version === 0 ? exercise : exercise.variaciones?.[version - 1] || exercise
+      const source = resolveDocumentExerciseVersion(exercise, reference)?.version
+      if (!source) return []
       return achievementsForExercise(reference.exerciseId, version, source, reference.snapshot?.assessment || reference.assessment || {})
     }))
     return [item.id, lists.flat()]

@@ -79,7 +79,7 @@ function statementSource(value) {
     result += character
     cursor += 1
   }
-  return result.replace(/\s+/g, ' ').trim()
+  return normalizeMathRowSpacing(result).replace(/\s+/g, ' ').trim()
 }
 
 export function validateExerciseSolutionSource(original, generated) {
@@ -95,3 +95,5 @@ export function validateExerciseSolutionSource(original, generated) {
     return [error.message]
   }
 }
+import { normalizeMathRowSpacing } from './solutionLayout.js'
+

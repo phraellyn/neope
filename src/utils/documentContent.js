@@ -92,6 +92,7 @@ export function normalizeDocumentBlock(block, index = 0) {
     blockId,
     exerciseId,
     version: Math.max(0, Math.floor(finiteNumber(input.version))),
+    ...(text(input.versionId) ? { versionId: text(input.versionId) } : {}),
     ...(input.pageBreakBefore ? { pageBreakBefore: true } : {}),
     ...(positiveInteger(input.sourcePage, 0) ? { sourcePage: positiveInteger(input.sourcePage, 1) } : {}),
     ...(metrics ? { metrics } : {}),
@@ -172,6 +173,7 @@ export function touchDocumentContent(content) {
 
 export function createExerciseDocumentBlock(exerciseId, {
   version = 0,
+  versionId = '',
   metrics,
   snapshot,
   generated = false,
@@ -184,6 +186,7 @@ export function createExerciseDocumentBlock(exerciseId, {
     blockId: createDocumentBlockId('exercise'),
     exerciseId,
     version,
+    versionId,
     metrics,
     snapshot,
     generated,

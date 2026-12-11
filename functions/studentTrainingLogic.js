@@ -1,3 +1,5 @@
+import { exerciseVersionIdAt, resolveExerciseVersionReference } from './exerciseVersionReference.js'
+
 const unique = (values) => [...new Set((Array.isArray(values) ? values : []).filter((value) => typeof value === 'string' && value))]
 const positiveScore = (value) => {
   if (typeof value !== 'string' && typeof value !== 'number') return false
@@ -134,10 +136,8 @@ export function trainingSegments(version = {}) {
 }
 
 export function trainingVersionPublished(exercise, variationId = null) {
-  if (!variationId) return exercise?.studentTrainingPublished === true
-  const variant = (exercise?.variaciones || []).find((item) => item?.id === variationId)
-  if (!variant) return false
-  return variant.studentTrainingPublished === true
+  const resolved = resolveExerciseVersionReference(exercise, { versionId: variationId || 'original' })
+  return !resolved?.archived && resolved?.version?.studentTrainingPublished === true
 }
 
 export function selectTrainingCandidate(exercises, selected, nodes, completed = [], { repeat = false, active = [], deferred = [], previousConceptId = '' } = {}) {
@@ -151,7 +151,8 @@ export function selectTrainingCandidate(exercises, selected, nodes, completed = 
     const versions = [exercise, ...(Array.isArray(exercise.variaciones) ? exercise.variaciones : [])]
     versions.forEach((version, index) => {
       if (index && !version.id) return // Legacy variants without stable IDs cannot be tracked safely.
-      if (!trainingVersionPublished(exercise, index ? version.id : null)) return
+      const versionId = exerciseVersionIdAt(exercise, index)
+      if (!versionId || !trainingVersionPublished(exercise, versionId)) return
       let segments
       try { segments = trainingSegments(version) } catch { return }
       const pdf = version.pdf?.statement || version.pdf?.enunciado
@@ -160,11 +161,11 @@ export function selectTrainingCandidate(exercises, selected, nodes, completed = 
       const segmentConcepts = segments.map((segment) => specificConcepts(segment.conceptIds, nodes))
       if (!segmentConcepts.some((ids) => ids.some((id) => selectedLeaves.has(id)))) return
       const exact = segmentConcepts.every((ids) => ids.length && ids.every((id) => selectedLeaves.has(id)))
-      const key = `${exercise.id}:${index ? version.id : 'original'}`
+      const key = typeof version.trainingKey === 'string' && version.trainingKey ? version.trainingKey : `${exercise.id}:${versionId}`
       if (reserved.has(key) || (!repeat && used.has(key))) return
       const assessedSegments = segments.map((segment, segmentIndex) => ({ ...segment, conceptIds: segmentConcepts[segmentIndex] }))
       const conceptIds = [...new Set(segmentConcepts.flat())].filter((id) => selectedLeaves.has(id))
-      ;(index ? variants : original).push({ exerciseId: exercise.id, variationId: index ? version.id : null, key, exact, segments: assessedSegments, conceptIds })
+      ;(index ? variants : original).push({ exerciseId: exercise.id, variationId: versionId === 'original' ? null : versionId, key, exact, segments: assessedSegments, conceptIds })
     })
   }
   const candidates = [...original, ...variants]

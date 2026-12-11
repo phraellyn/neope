@@ -6,9 +6,22 @@ for (const name of ['ejercicios.tex', 'ejercicios-codigo.tex']) {
   const updated = upgradeExerciseParagraphSpacing({ archivo: name, codigo: String.raw`\documentclass{book}` })
   assert.match(updated.codigo, /\\setlength\{\\parskip\}\{2mm\}/)
   assert.match(updated.codigo, /\\AtBeginEnvironment\{center\}/)
+  assert.match(updated.codigo, /\\apptocmd\{\\list\}/, 'Las listas de ejercicios conservan el espacio entre párrafos')
+  assert.match(updated.codigo, /\\apptocmd\{\\trivlist\}/, 'Los entornos centrados conservan el espacio entre párrafos')
   assert.equal(upgradeExerciseParagraphSpacing(updated).codigo, updated.codigo, 'La adaptación es idempotente')
   assert.match(readFileSync(`templates/${name}`, 'utf8'), /\\setlength\{\\parskip\}\{2mm\}/)
 }
+const oldParagraphSpacing = String.raw`\documentclass{book}
+% neope:exercise-paragraph-spacing
+\usepackage{etoolbox}
+\setlength{\parskip}{2mm}
+\AtBeginEnvironment{center}{\setlength{\topsep}{0pt}\setlength{\partopsep}{0pt}}
+\newcommand{\miComando}{Sin cambios}`
+const updatedOldSpacing = upgradeExerciseParagraphSpacing({ archivo: 'ejercicios.tex', codigo: oldParagraphSpacing })
+assert.match(updatedOldSpacing.codigo, /neope:exercise-paragraph-spacing-v2/)
+assert.match(updatedOldSpacing.codigo, /\\newcommand\{\\miComando\}\{Sin cambios\}/)
+assert.equal((updatedOldSpacing.codigo.match(/\\usepackage\{etoolbox\}/g) || []).length, 1)
+assert.equal(upgradeExerciseParagraphSpacing(updatedOldSpacing).codigo, updatedOldSpacing.codigo)
 const internalTemplate = { archivo: 'ejercicio.tex', codigo: String.raw`\documentclass{book}` }
 assert.equal(upgradeExerciseParagraphSpacing(internalTemplate), internalTemplate, 'No se modifica la plantilla interna')
 

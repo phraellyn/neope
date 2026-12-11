@@ -28,7 +28,7 @@ export function normalizeModelEscapedNewlines(value) {
     }
     result += source[i]; i += 1
   }
-  return result
+  return normalizeMathRowSpacing(result)
 }
 
 // Los saltos de fila de LaTeX pueden llevar espacio opcional (`\\[5pt]`).
@@ -73,7 +73,53 @@ export function normalizeAlignedLineBreaks(value) {
     copied = bodyEnd
     index = bodyEnd + closing[0].length - 1
   }
-  return result + source.slice(copied)
+  return normalizeMathRowSpacing(result + source.slice(copied))
+}
+
+// Repara solo una longitud reconocible tras un salto de fila matemático. No
+// altera otros corchetes, comentarios, texto literal ni saltos fuera de matrices.
+export function normalizeMathRowSpacing(value) {
+  const source = String(value || '')
+  const environments = []
+  const rowEnvironments = new Set(['aligned', 'alignedat', 'array', 'matrix', 'pmatrix', 'bmatrix', 'vmatrix', 'Vmatrix', 'cases', 'split'])
+  const length = String.raw`[+-]?(?:(?:\d+(?:[.,]\d*)?|\.\d+)\s*(?:pt|mm|cm|in|ex|em|bp|dd|cc|sp|pc|mu)|(?:\d+(?:\.\d+)?)?\s*\\(?:baselineskip|jot|arraycolsep|fboxsep))`
+  const optionalLength = new RegExp(String.raw`^([ \t]*(?:\r?\n[ \t]*)?|[ \t]+)(\[\s*${length}\s*\])`)
+  let result = ''
+  for (let index = 0; index < source.length;) {
+    if (source[index] === '%' && !escapedAt(source, index)) {
+      const end = source.indexOf('\n', index)
+      const next = end < 0 ? source.length : end
+      result += source.slice(index, next); index = next; continue
+    }
+    if (source[index] !== '\\' || escapedAt(source, index)) { result += source[index]; index += 1; continue }
+    const literal = /^\\begin\s*\{(verbatim\*?|Verbatim|lstlisting|minted)\}/.exec(source.slice(index))
+    if (literal) {
+      const end = new RegExp(`\\\\end\\s*\\{${literal[1].replace('*', '\\*')}\\}`).exec(source.slice(index + literal[0].length))
+      const next = end ? index + literal[0].length + end.index + end[0].length : source.length
+      result += source.slice(index, next); index = next; continue
+    }
+    const verb = /^\\verb\*?([^A-Za-z\s])/.exec(source.slice(index))
+    if (verb) {
+      const end = source.indexOf(verb[1], index + verb[0].length)
+      const next = end < 0 ? source.length : end + 1
+      result += source.slice(index, next); index = next; continue
+    }
+    const environment = /^\\(begin|end)\s*\{([^{}]+)\}/.exec(source.slice(index))
+    if (environment) {
+      if (environment[1] === 'begin') environments.push(environment[2])
+      else { const at = environments.lastIndexOf(environment[2]); if (at >= 0) environments.splice(at) }
+      result += environment[0]; index += environment[0].length; continue
+    }
+    if (source[index + 1] === '\\' && environments.some((name) => rowEnvironments.has(name))) {
+      const star = source[index + 2] === '*' ? '*' : ''
+      const after = index + 2 + star.length
+      const match = optionalLength.exec(source.slice(after))
+      if (match && match[1]) { result += `\\\\${star}${match[2]}`; index = after + match[0].length; continue }
+      result += `\\\\${star}`; index = after; continue
+    }
+    result += source[index]; index += 1
+  }
+  return result
 }
 
 export function hasLegacyDisplayMathDelimiters(text) {

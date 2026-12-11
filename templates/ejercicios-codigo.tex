@@ -6,10 +6,14 @@
 % neope:field {"key":"center","label":"Centro","argument":5,"type":"center","required":false}
 
 \documentclass[a4paper,twoside,fleqn,dvipsnames]{book}
-% neope:exercise-paragraph-spacing
+% neope:exercise-paragraph-spacing-v2
 \usepackage{etoolbox}
-\setlength{\parskip}{2mm}
 \AtBeginEnvironment{center}{\setlength{\topsep}{0pt}\setlength{\partopsep}{0pt}}
+\AtBeginDocument{%
+  \setlength{\parskip}{2mm}%
+  \apptocmd{\list}{\setlength{\parsep}{2mm}\setlength{\parskip}{2mm}}{}{}%
+  \apptocmd{\trivlist}{\setlength{\parsep}{2mm}\setlength{\parskip}{2mm}}{}{}%
+}
 \pagestyle{empty}
 
 \hoffset=-1in

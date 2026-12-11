@@ -27,7 +27,7 @@ import { validateExerciseSolutionSource } from './exerciseSolutionSource.js'
 import { normalizeGeneratedCriterionMath } from './criteriaLatex.js'
 import { curriculumPromptContext } from './curriculumContext.js'
 import { teacherStylePrompt } from './solutionStyle.js'
-import { cleanGenerationInstructions, documentGenerationInstructions, solutionGenerationInstruction } from './generationInstructions.js'
+import { cleanGenerationInstructions, documentGenerationInstructions, solutionGenerationInstruction, latexMathRowSpacingInstruction } from './generationInstructions.js'
 import { variationStrategyFromAnalysis } from './variationStrategy.js'
 import { allocateQuarterPoints, applyReferenceCriterionPoints, exerciseVariationMode, validReferenceCriteria, validateConceptVariation } from './exerciseVariationModes.js'
 import { achievementGranularityInstructions, criterionMathInstructions } from './achievementGranularity.js'
@@ -91,6 +91,10 @@ const studentTrainingBucket = {
 }
 const studentTraining = studentTrainingHandlers({ db: adminDb, bucket: studentTrainingBucket, auth: getAuth() })
 const studentTrainingOptions = { region: 'europe-west1', enforceAppCheck: true, memory: '512MiB', timeoutSeconds: 120 }
+export const getExerciseVersionSchema = onCall({ region: 'europe-west1' }, (request) => {
+  requireTeacherAccess(request)
+  return { version: 1 }
+})
 export const loadStudentTraining = onCall(studentTrainingOptions, (request) => studentTraining.load(request))
 export const startStudentTraining = onCall(studentTrainingOptions, (request) => studentTraining.start(request))
 export const getStudentTrainingPdf = onCall(studentTrainingOptions, (request) => studentTraining.pdf(request))
@@ -1011,6 +1015,7 @@ Si recibes un MARCO CURRICULAR OBLIGATORIO, úsalo como límite estricto al anal
 const systemPrompt = String.raw`Eres un profesor de Matemáticas de Secundaria y Bachillerato que redacta ejercicios rigurosos en LaTeX.
 
 Escribe el código en líneas físicas reales y legibles: separa los apartados, entornos, figuras y pasos de cálculo con sangría coherente. No escribas la secuencia literal \n para saltar de línea: utiliza saltos de línea reales. No añadas líneas en blanco dentro de aligned ni modifiques comandos LaTeX existentes.
+${latexMathRowSpacingInstruction}
 
 Genera UNA variación pedagógicamente sustancial del ejercicio recibido. Debe evaluar los mismos conceptos y destrezas, conservar dificultad y extensión comparables, pero cambiar de manera razonable los datos, el enfoque, la representación o lo que se pide. No te limites a sustituir números.
 
@@ -1033,12 +1038,14 @@ Contrato obligatorio de salida:
 const conceptVariationSystemPrompt = String.raw`Eres profesor de Matemáticas de Secundaria y Bachillerato. Diseña un ejercicio nuevo, riguroso y creativo que evalúe los conceptos seleccionados y sea apropiado para el curso y asignatura indicados. El ejercicio original sirve como referencia de nivel, puntuación y contenidos; no copies su enunciado ni necesitas conservar su número de apartados o su estructura. Evita contenidos de niveles posteriores y comprueba las hipótesis, la coherencia y las soluciones.
 
 Escribe LaTeX legible con líneas reales y sangría para apartados, entornos y cálculos; nunca uses la secuencia literal \n como salto. No insertes líneas en blanco dentro de aligned.
+${latexMathRowSpacingInstruction}
 
 Devuelve un único ejercicio Neope en LaTeX: un comando \ej con puntuación total positiva \M{...}; si tiene apartados, usa un entorno apartados o apartadosc y un comando \ap con \p{...} positivo por apartado. La suma de las puntuaciones debe coincidir con \M. Incluye la solución completa de cada apartado en su propio entorno solucion, o una solución al final si no hay apartados. Deja una línea en blanco antes de cada \begin{solucion}; usa aligned solo dentro de matemáticas y sin líneas en blanco en su interior. No generes identificadores % neope:part: Neope los asignará. Coloca \info al final con el valor solicitado. No añadas preámbulo, documento ni criterios de calificación al LaTeX; estos se generan por separado. No uses \sol ni \lsol. Usa matemática entre $...$ o $$...$$, entornos y llaves equilibrados y respeta la guía del profesor y las opciones de imagen.`
 
 const solutionSystemPrompt = String.raw`Eres un profesor de Matemáticas de Secundaria y Bachillerato. Incorpora al ejercicio recibido una solución completa, rigurosa y pedagógica.
 
 Escribe las soluciones con líneas físicas reales y sangría legible para entornos y cálculos. Nunca escribas la secuencia literal \n para saltar de línea. Conserva exactamente el enunciado y evita líneas en blanco dentro de aligned.
+${latexMathRowSpacingInstruction}
 
 Si el usuario incluye un MARCO CURRICULAR OBLIGATORIO, ajusta vocabulario, profundidad y método de resolución a ese curso. No uses técnicas de cursos posteriores cuando exista un procedimiento correcto propio del nivel indicado.
 
@@ -2205,6 +2212,7 @@ export const generateDocumentContent = onCall({
 
   const files = (Array.isArray(request.data?.files) ? request.data.files : []).slice(0, 6).map((file) => ({
     name: clean(file?.name, 240),
+    compilerName: clean(file?.compilerName, 240),
     mimeType: clean(file?.mimeType, 120),
     dataUrl: clean(file?.dataUrl, 7_500_000),
   })).filter((file) => /^data:(?:image\/(?:png|jpeg)|application\/pdf);base64,/i.test(file.dataUrl))
@@ -2239,7 +2247,9 @@ export const generateDocumentContent = onCall({
   const task = mode === 'align'
     ? 'No reescribas ni alteres los ejercicios. Devuelve únicamente alignments para todos sus segmentos evaluables, conservando sourceBlockId y segmentIndex.'
     : mode === 'exercise'
-      ? 'Transcribe el material aportado como un único ejercicio Neope editable. Infiere curso, asignatura, contenidos, criterios de calificación y si es competencial; genera respuestas y resoluciones únicamente cuando se solicite.'
+      ? sourceType === 'exercise-instructions'
+        ? 'Crea un único ejercicio Neope editable conforme a las indicaciones del profesor, el curso y asignatura y los conceptos seleccionados. Usa los archivos adjuntos como referencias relacionadas con sus indicaciones, no como material que debas transcribir por defecto. Respeta las opciones de generación y genera respuestas y resoluciones únicamente cuando se solicite.'
+        : 'Transcribe el material aportado como un único ejercicio Neope editable. Infiere curso, asignatura, contenidos, criterios de calificación y si es competencial; genera respuestas y resoluciones únicamente cuando se solicite.'
     : sourceType === 'curriculum'
       ? 'Diseña un conjunto breve y coherente de ejercicios nuevos que evalúe los conceptos seleccionados, con dificultad adecuada al curso, solución completa, respuestas breves, segmentación y desglose competencial.'
       : 'Reconstruye fielmente el documento aportado como LaTeX editable y ejercicios Neope estructurados. Conserva no solo las preguntas, sino también su estructura visual, instrucciones, tablas de recogida de datos, espacios de respuesta, recuadros, líneas, rejillas, diagramas y dibujos; completa después respuestas, resoluciones, segmentación, contenidos y logros evaluables.'
@@ -2252,7 +2262,7 @@ export const generateDocumentContent = onCall({
       subjectId,
       subjectTitle: clean(request.data?.subjectTitle, 200) || catalog?.subjectTitle || '',
       sourceType,
-      sourceFiles: files.map((file, index) => ({ page: index + 1, name: file.name, mimeType: file.mimeType })),
+      sourceFiles: files.map((file, index) => ({ page: index + 1, name: file.name, compilerName: file.compilerName, mimeType: file.mimeType })),
       expectedPageCount,
       requestedConceptIds: (Array.isArray(request.data?.selectedConceptIds) ? request.data.selectedConceptIds : []).filter((id) => allowedConceptIds.has(id)),
       sourceLatex: clean(request.data?.latex, 100_000),
@@ -2267,6 +2277,7 @@ export const generateDocumentContent = onCall({
   }
   const userContent = [{ type: 'text', text: JSON.stringify(promptPayload) }]
   files.forEach((file) => {
+    userContent.push({ type: 'text', text: `Archivo de referencia: ${file.name || 'archivo'}${file.compilerName ? ` (nombre para LaTeX: ${file.compilerName})` : ''}.` })
     if (file.mimeType === 'application/pdf') {
       userContent.push({ type: 'file', file: { filename: file.name || 'documento.pdf', file_data: file.dataUrl } })
     } else {
@@ -2295,20 +2306,24 @@ export const generateDocumentContent = onCall({
           role: 'system',
           content: `Eres un profesor experto en diseño editorial de documentos y ejercicios de Matemáticas. Devuelve exclusivamente el JSON solicitado. Cada ejercicio generado debe ser correcto y autosuficiente${course ? `, apropiado para ${course}` : ''}.
 
-RECONSTRUCCIÓN VISUAL OBLIGATORIA:
+${sourceType === 'exercise-instructions' && mode === 'exercise' ? `INDICACIONES Y REFERENCIAS:
+- Las indicaciones del profesor y los conceptos seleccionados definen el ejercicio solicitado. Úsalos conjuntamente; conserva el curso y la asignatura elegidos cuando estén indicados, no inventes restricciones ni conviertas automáticamente los archivos en una transcripción.
+- Los archivos son referencias opcionales. Identifícalos por su nombre original en context.sourceFiles y relaciónalos con las indicaciones; si es pertinente utilizar directamente una imagen adjunta en el enunciado, usa su compilerName con \\includegraphics. Si corresponde dibujar una figura matemática nueva, utiliza TikZ.
+- Si no hay archivos, genera el ejercicio a partir de las indicaciones y los conceptos disponibles.` : `RECONSTRUCCIÓN VISUAL OBLIGATORIA:
 - Antes de redactar, haz internamente un inventario completo y ordenado de todo lo visible en todas las páginas. No omitas elementos porque no sean preguntas matemáticas.
 - Reproduce las instrucciones, cuestionarios previos, tablas de recogida de datos, líneas para responder, cajas de trabajo, divisiones internas, rejillas, rectas numéricas, esquemas y dibujos. En una transcripción desde imagen o PDF prima la fidelidad: no conviertas una ficha de trabajo en una simple lista de enunciados.
 - latexCapabilities.headerInvocations muestra exactamente las cabeceras que Neope insertará antes de tu contenido. No repitas en beforeExercisesLatex ni en los ejercicios ningún dato ya visible allí: nombre del instituto, asignatura, nivel/curso/grupo, título y fecha. Del documento fotografiado elimina también su antiguo membrete institucional cuando la plantilla ya aporta uno. Esto no autoriza a eliminar instrucciones ni preguntas.
 - Puedes omitir un campo para datos personales ya cubierto inequívocamente por la cabecera (por ejemplo, «Nombre y apellidos»). Conserva todas las demás preguntas del cuestionario inicial, aunque sean datos académicos previos.
 - Usa cualquier construcción LaTeX declarada en latexCapabilities y también construcciones estándar compatibles: tabular, array, minipage, parbox, makebox, fbox, framebox, rule, hspace, vspace y TikZ. Cuando una figura sea relevante, recréala con TikZ; no la describas con palabras ni insertes la fotografía original como sustituto.
-- Reserva en el documento una superficie de respuesta comparable a la del original. Las líneas, cajas y dibujos forman parte del contenido y no deben desaparecer de la versión enunciado.
+- Reserva en el documento una superficie de respuesta comparable a la del original. Las líneas, cajas y dibujos forman parte del contenido y no deben desaparecer de la versión enunciado.`}
 
+${sourceType === 'exercise-instructions' && mode === 'exercise' ? '' : `
 PAGINACIÓN Y MAQUETACIÓN:
 - sourcePage indica la página de origen en la que empieza cada ejercicio. Asígnalo con precisión y en orden no decreciente; Neope introducirá el salto cuando cambie de página. Si un mismo ejercicio atraviesa una página, coloca \\newpage en el punto exacto dentro de su statement o del statement del apartado correspondiente.
 - ${expectedPageCount ? `Se han recibido ${expectedPageCount} imágenes de página: el resultado debe ocupar exactamente ${expectedPageCount} páginas y conservar la frontera entre ellas.` : 'Conserva el número y las fronteras de página que puedas identificar en la fuente.'}
 - Maqueta de forma conservadora dentro de \\linewidth. La suma de anchuras de columnas, separaciones y márgenes nunca debe excederla. No uses desplazamientos negativos ni superposiciones para forzar el parecido.
 - Antes de devolver el JSON, revisa mentalmente cada página para detectar desbordamientos, solapamientos y grandes espacios muertos. Si dos cajas, textos o dibujos no caben holgadamente en horizontal, apílalos verticalmente. Prefiere tabular con columnas p{...}, minipage y TikZ con bounding box explícito antes que coordenadas absolutas frágiles.
-- Reparte la altura disponible de manera coherente con el original: conserva espacio suficiente para responder, pero compacta separaciones decorativas si fueran a provocar una página adicional.
+- Reparte la altura disponible de manera coherente con el original: conserva espacio suficiente para responder, pero compacta separaciones decorativas si fueran a provocar una página adicional.`}
 
 CONTRATO DE SEGMENTACIÓN:
 - beforeExercisesLatex contiene solo el material situado entre la cabecera de la plantilla y el primer ejercicio: instrucciones, cuestionarios o tablas globales. afterExercisesLatex contiene únicamente material posterior al último ejercicio. En modo align ambos deben ser cadenas vacías.
@@ -2321,6 +2336,7 @@ REGLAS MATEMÁTICAS Y DE EVALUACIÓN:
 - Usa LaTeX puro, sin Markdown. En matemáticas destacadas usa $$...$$, nunca \\[...\\]. Escribe apartados, entornos y cálculos en líneas físicas reales y legibles; nunca uses la secuencia literal \\n como salto de línea.
 - Escribe directamente todos los caracteres españoles en UTF-8 (á, é, í, ó, ú, ü, ñ, ¿, ¡). No uses formas heredadas como \\'o, \\~n o \\c{c}; hacen el código innecesariamente ilegible.
 - aligned no activa el modo matemático: todo bloque \\begin{aligned}...\\end{aligned} debe estar completamente envuelto en $$...$$. Nunca escribas aligned directamente en modo texto ni dentro de center sin esos delimitadores.
+- ${latexMathRowSpacingInstruction}
 - Los logros deben ser observables, independientes y corregibles. Cuando un segmento incluya gradingCriteria, conserva exactamente ese desglose y sus puntuaciones: tu tarea es vincularlo curricularmente, no reescribirlo. contentIds, criterionIds y descriptorId solo pueden proceder de los catálogos recibidos; no inventes identificadores.
 - Aplica las indicaciones opcionales teacherInstructions del profesor a las partes solicitadas, siempre que sean compatibles con la corrección matemática y los requisitos técnicos.
 ${criterionMathInstructions}
@@ -2332,7 +2348,7 @@ ${achievementGranularityInstructions(course)}
 - Mantén las soluciones en un ancho editorial de 8 cm y sin líneas vacías dentro de aligned. Emplea comandos y entornos propios únicamente si figuran en latexCapabilities; en otro caso usa construcciones estándar compatibles.
 - En cada segmento, asigna los conceptos más específicos que correspondan, eligiendo exclusivamente identificadores del catálogo. No sustituyas un concepto final por su padre cuando el concepto final esté disponible.
 - Para nuevos criterios, utiliza puntuaciones positivas en múltiplos de 0,25, con suma exactamente igual a la puntuación del segmento. Si la fuente no indica puntuación, propone una puntuación positiva en múltiplos de 0,25; no cambies puntuaciones explícitas de la fuente.
-${teacherStyle ? `\nGUÍA PERSONAL DEL PROFESOR PARA SOLUCIONES Y EXPLICACIONES:\nAplica íntegramente estas instrucciones a las soluciones y gráficos que generes, respetando los comandos disponibles y la fidelidad al material original:\n${teacherStyle}` : ''}`,
+${teacherStyle ? `\nGUÍA PERSONAL DEL PROFESOR PARA SOLUCIONES Y EXPLICACIONES:\nAplica íntegramente estas instrucciones a las soluciones y gráficos que generes, respetando los comandos disponibles y ${sourceType === 'exercise-instructions' ? 'las indicaciones del profesor' : 'la fidelidad al material original'}:\n${teacherStyle}` : ''}`,
         }, { role: 'user', content: userContent }],
         response_format: documentContentResponseFormat,
         provider: { require_parameters: true, data_collection: 'deny', allow_fallbacks: true, sort: 'throughput' },

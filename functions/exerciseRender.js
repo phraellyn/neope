@@ -10,6 +10,7 @@ function segmentTemplate(code) {
   return `\\noindent
 \\hspace*{2.5mm}
 \\begin{minipage}{8.5cm}
+\\setlength{\\parskip}{2mm}
 \\vspace*{2.5mm}
 ${code.trim()}
 \\par
@@ -47,5 +48,13 @@ export function codeForCompiler(code = '', profile = exerciseRenderProfiles.stat
 \fi
 \endgroup
 }`
-  return `\\shorthandoff{<>}\n${criteriaFallback}\n${body}`
+  // La plantilla interna se conserva intacta. El ajuste es local a la vista y
+  // también alcanza las listas anidadas y los entornos center (trivlist).
+  const paragraphSpacing = String.raw`\begingroup
+\setlength{\parskip}{2mm}
+\let\neopeOriginalList\list
+\def\list#1#2{\neopeOriginalList{#1}{#2\setlength{\parsep}{2mm}}}
+\let\neopeOriginalTrivlist\trivlist
+\def\trivlist{\neopeOriginalTrivlist\setlength{\parsep}{2mm}\setlength{\parskip}{2mm}}`
+  return `\\shorthandoff{<>}\n${criteriaFallback}\n${paragraphSpacing}\n${body}\n\\endgroup`
 }

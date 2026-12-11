@@ -9,6 +9,7 @@ import {
 import { assessmentExerciseModel as createAssessmentExerciseModel } from '../utils/documentAssessmentMatrix'
 import { resolveDocumentAssessmentReferences } from '../utils/documentAssessmentReferences'
 import { documentAssessmentLabels } from '../../functions/documentAssessmentLabels'
+import { resolveDocumentExerciseVersion } from '../../functions/exerciseVersionReference'
 
 function exerciseSourceStructure(source = {}) {
   if (Number(source.schemaVersion) >= 3 && source.statement) return aggregateExerciseStructure(exerciseStructureFromDocument(source))
@@ -42,7 +43,8 @@ export async function loadDocumentAssessmentExercises(item) {
         exercise = snapshot.data() || {}
       }
       const version = Number(reference.version) || 0
-      const source = version === 0 ? exercise : exercise.variaciones?.[version - 1] || exercise
+      const source = resolveDocumentExerciseVersion(exercise, reference)?.version
+      if (!source) return null
       return assessmentExerciseModel(reference.exerciseId, version, source, order, reference.snapshot?.assessment || reference.assessment || {}, reference.metrics, reference.blockId || '', labels[order])
     }))
     .then((items) => items.filter(Boolean))

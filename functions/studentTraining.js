@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { conceptProgress, pdfStoragePath, selectTrainingCandidate, terminalConceptsForSelection, trainingReadiness, trainingSegments, trainingVersionPublished } from './studentTrainingLogic.js'
 import { examPdfCandidates, examResultItem, safeExamAssessment, safeExamExercise, safeExamFeedback } from './studentExam.js'
 import { documentAssessmentLabels } from './documentAssessmentLabels.js'
+import { resolveDocumentExerciseVersion, resolveExerciseVersionReference } from './exerciseVersionReference.js'
 import { completedInTrainingDateRange, validTrainingDateRange } from './trainingDateRange.js'
 import { trainingActivityElapsed, updateTrainingActivity } from './trainingActivity.js'
 
@@ -69,7 +70,7 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
     const exercises = new Map(await Promise.all(exerciseIds.map(async (id) => [id, (await db.doc(`ejercicios/${id}`).get()).data() || {}])))
     const items = completed.map((item) => {
       const root = exercises.get(item.exerciseId) || {}
-      const version = item.variationId ? (Array.isArray(root.variaciones) ? root.variaciones : []).find((entry) => entry.id === item.variationId) || {} : root
+      const version = resolveExerciseVersionReference(root, { versionId: item.variationId || 'original' })?.version || {}
       const structure = version.structure || version
       const parts = Array.isArray(structure.parts) ? structure.parts : Array.isArray(structure.apartados) ? structure.apartados : []
       const source = structure.statement?.latex || structure.enunciado || parts.map((part) => part?.statement?.latex || part?.enunciado).find((value) => typeof value === 'string' && value.trim()) || version.codigo || version.latex || version.titulo || root.titulo || 'Ejercicio de entrenamiento'
@@ -111,7 +112,7 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
       candidate = selectTrainingCandidate(exercises, selected, nodes, completed, { repeat: data.repeat === true, active: [...active, ...unavailable], deferred: deferredKeys, previousConceptId })
       if (!candidate) throw new HttpsError('not-found', unavailable.length ? 'No quedan ejercicios disponibles. Algunos necesitan volver a compilarse.' : 'No quedan ejercicios disponibles para estos contenidos.')
       const root = exercises.find((exercise) => exercise.id === candidate.exerciseId)
-      version = candidate.variationId ? root.variaciones.find((item) => item.id === candidate.variationId) : root
+      version = resolveExerciseVersionReference(root, { versionId: candidate.variationId || 'original' })?.version
       const statementPath = pdfStoragePath(version.pdf?.statement || version.pdf?.enunciado, root.id, bucket.name)
       const solutionPath = pdfStoragePath(version.pdf?.solved || version.pdf?.resuelto, root.id, bucket.name)
       try {
@@ -159,7 +160,7 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
       const attempt = (await context.attempts.doc(request.data.attemptId).get()).data()
       if (!attempt || attempt.status !== 'completed' || attempt.subjectId !== context.group.subjectId || !validId(attempt.exerciseId)) throw new HttpsError('not-found', 'El intento ya no está disponible.')
       const root = (await db.doc(`ejercicios/${attempt.exerciseId}`).get()).data()
-      const version = attempt.variationId ? (Array.isArray(root?.variaciones) ? root.variaciones : []).find((item) => item.id === attempt.variationId) : root
+      const version = resolveExerciseVersionReference(root, { versionId: attempt.variationId || 'original' })?.version
       const path = pdfStoragePath(version?.pdf?.statement || version?.pdf?.enunciado, attempt.exerciseId, bucket.name)
       if (!path) throw new HttpsError('not-found', 'El enunciado de este ejercicio ya no está disponible.')
       let bytes
@@ -207,13 +208,22 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
       }
       if (!validId(attempt.exerciseId)) throw new HttpsError('not-found', 'Este ejercicio ya no está disponible.')
       const root = (await db.doc(`ejercicios/${attempt.exerciseId}`).get()).data()
-      if (data.action === 'history-redo' && !trainingVersionPublished(root, attempt.variationId)) throw new HttpsError('failed-precondition', 'Este ejercicio ya no está disponible para volver a hacerlo.')
-      const version = attempt.variationId ? (Array.isArray(root?.variaciones) ? root.variaciones : []).find((item) => item.id === attempt.variationId) : root
+      const historicalVersion = resolveExerciseVersionReference(root, { versionId: attempt.variationId || 'original' })
+      let activeExerciseId = attempt.exerciseId
+      let activeVariationId = attempt.variationId || null
+      let activeRoot = root
+      if (data.action === 'history-redo' && historicalVersion?.archived && validId(historicalVersion.version.relocatedExerciseId)) {
+        activeExerciseId = historicalVersion.version.relocatedExerciseId
+        activeVariationId = historicalVersion.versionId === 'original' ? null : historicalVersion.versionId
+        activeRoot = (await db.doc(`ejercicios/${activeExerciseId}`).get()).data()
+      }
+      if (data.action === 'history-redo' && !trainingVersionPublished(activeRoot, activeVariationId)) throw new HttpsError('failed-precondition', 'Este ejercicio ya no está disponible para volver a hacerlo.')
+      const version = resolveExerciseVersionReference(activeRoot, { versionId: activeVariationId || 'original' })?.version
       if (!version) throw new HttpsError('not-found', 'Este ejercicio ya no está disponible.')
       const segments = Array.isArray(attempt.assessmentSegments) && attempt.assessmentSegments.length ? attempt.assessmentSegments : trainingSegments(version)
       if (!segments.length) throw new HttpsError('failed-precondition', 'La matriz de este ejercicio ya no está disponible.')
-      const statementPath = pdfStoragePath(version.pdf?.statement || version.pdf?.enunciado, attempt.exerciseId, bucket.name)
-      const solutionPath = pdfStoragePath(version.pdf?.solved || version.pdf?.resuelto, attempt.exerciseId, bucket.name)
+      const statementPath = pdfStoragePath(version.pdf?.statement || version.pdf?.enunciado, activeExerciseId, bucket.name)
+      const solutionPath = pdfStoragePath(version.pdf?.solved || version.pdf?.resuelto, activeExerciseId, bucket.name)
       if (!statementPath || !solutionPath) throw new HttpsError('not-found', 'Los PDF de este ejercicio ya no están disponibles.')
       const [[statement], [solution]] = await Promise.all([bucket.file(statementPath).download(), bucket.file(solutionPath).download()])
       if (!statement.length || !solution.length || statement.length > 7_000_000 || solution.length > 7_000_000) throw new HttpsError('resource-exhausted', 'Los PDF de este ejercicio no se pueden abrir.')
@@ -222,14 +232,14 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
       const privateSolution = `studentTraining/${context.code}/${id}/solution.pdf`
       const review = data.action === 'history-reevaluate'
       const duration = Number(version.durationMinutes || version.structure?.tiempo)
-      const session = { id, groupId: data.groupId, subjectId: attempt.subjectId, status: review ? 'review' : 'active', key: attempt.key, exerciseId: attempt.exerciseId, variationId: attempt.variationId || null, selectedConceptIds: Array.isArray(attempt.selectedConceptIds) ? attempt.selectedConceptIds : [...new Set((attempt.segments || []).flatMap((segment) => segment.conceptIds || []))], segments, statementPath: privateStatement, solutionPath: privateSolution, durationMinutes: Number.isFinite(duration) && duration > 0 ? duration : 15, startedAt: new Date().toISOString(), timer: { elapsedMs: 0, runningSince: review ? null : Date.now(), alerted: false }, ...(review ? { historyAttemptId: data.attemptId, criteriaIds: Array.isArray(attempt.criteriaIds) ? attempt.criteriaIds : [], legacyAssessment: !Array.isArray(attempt.criteriaIds) } : {}) }
+      const session = { id, groupId: data.groupId, subjectId: attempt.subjectId, status: review ? 'review' : 'active', key: attempt.key, exerciseId: activeExerciseId, variationId: activeVariationId, selectedConceptIds: Array.isArray(attempt.selectedConceptIds) ? attempt.selectedConceptIds : [...new Set((attempt.segments || []).flatMap((segment) => segment.conceptIds || []))], segments, statementPath: privateStatement, solutionPath: privateSolution, durationMinutes: Number.isFinite(duration) && duration > 0 ? duration : 15, startedAt: new Date().toISOString(), timer: { elapsedMs: 0, runningSince: review ? null : Date.now(), alerted: false }, ...(review ? { historyAttemptId: data.attemptId, criteriaIds: Array.isArray(attempt.criteriaIds) ? attempt.criteriaIds : [], legacyAssessment: !Array.isArray(attempt.criteriaIds) } : {}) }
       try {
         await Promise.all([bucket.file(privateStatement).save(statement, { resumable: false, contentType: 'application/pdf' }), bucket.file(privateSolution).save(solution, { resumable: false, contentType: 'application/pdf' })])
         await db.runTransaction(async (tx) => {
-          const [current, stored, used, currentExercise] = await Promise.all([tx.get(context.session), tx.get(attemptRef), tx.get(usedRef(context, attempt.subjectId, attempt.key)), tx.get(db.doc(`ejercicios/${attempt.exerciseId}`))])
+          const [current, stored, used, currentExercise] = await Promise.all([tx.get(context.session), tx.get(attemptRef), tx.get(usedRef(context, attempt.subjectId, attempt.key)), tx.get(db.doc(`ejercicios/${activeExerciseId}`))])
           if (['active', 'review'].includes(current.data()?.status)) throw new HttpsError('failed-precondition', 'Termina o abandona primero el ejercicio que tienes en curso.')
           if (!stored.exists || stored.data()?.status !== 'completed') throw new HttpsError('not-found', 'El intento ya no está disponible.')
-          if (!review && !trainingVersionPublished(currentExercise.data(), attempt.variationId)) throw new HttpsError('failed-precondition', 'Este ejercicio ya no está disponible para volver a hacerlo.')
+          if (!review && !trainingVersionPublished(currentExercise.data(), activeVariationId)) throw new HttpsError('failed-precondition', 'Este ejercicio ya no está disponible para volver a hacerlo.')
           if (used.data()?.status === 'active') throw new HttpsError('failed-precondition', 'Este ejercicio está en curso en otra asignatura.')
           session.deferredKeys = current.data()?.subjectId === attempt.subjectId ? unique(current.data()?.deferredKeys).slice(-1000) : []
           tx.set(usedRef(context, attempt.subjectId, attempt.key), { key: attempt.key, subjectId: attempt.subjectId, status: 'active', sessionId: id })
@@ -347,7 +357,7 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
         const roots = new Map(await Promise.all([...new Set(history.map((item) => item.exerciseId).filter(validId))].map(async (id) => [id, (await db.doc(`ejercicios/${id}`).get()).data() || {}])))
         return { history: history.map((item) => {
           const root = roots.get(item.exerciseId) || {}
-          const version = item.variationId ? (root.variaciones || []).find((entry) => entry.id === item.variationId) || {} : root
+          const version = resolveExerciseVersionReference(root, { versionId: item.variationId || 'original' })?.version || {}
           const structure = version.structure || version
           const parts = structure.parts || structure.apartados || []
           const source = structure.statement?.latex || structure.enunciado || parts.find((part) => part?.statement?.latex || part?.enunciado)?.statement?.latex || parts.find((part) => part?.enunciado)?.enunciado || version.codigo || version.latex || version.titulo || root.titulo || 'Ejercicio de entrenamiento'
@@ -388,7 +398,7 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
         }
         if (!attempt || attempt.status !== 'completed' || attempt.subjectId !== subjectId || !validId(attempt.exerciseId)) throw new HttpsError('not-found', 'El intento ya no está disponible.')
         const root = (await db.doc(`ejercicios/${attempt.exerciseId}`).get()).data()
-        const version = attempt.variationId ? (root?.variaciones || []).find((item) => item.id === attempt.variationId) : root
+        const version = resolveExerciseVersionReference(root, { versionId: attempt.variationId || 'original' })?.version
         const path = pdfStoragePath(data.kind === 'solved' ? (version?.pdf?.solved || version?.pdf?.resuelto) : (version?.pdf?.statement || version?.pdf?.enunciado), attempt.exerciseId, bucket.name)
         if (!path) throw new HttpsError('not-found', 'El PDF de este ejercicio ya no está disponible.')
         let bytes
@@ -517,7 +527,8 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
       let source = reference.snapshot
       if (!source) { const exercise = await db.doc(`ejercicios/${reference.exerciseId}`).get(); if (!exercise.exists) return null; source = exercise.data() }
       const version = Number(reference.version) || 0
-      const active = version ? source.variaciones?.[version - 1] || source : source
+      const active = resolveDocumentExerciseVersion(source, reference)?.version
+      if (!active) return null
       return { exerciseId: reference.exerciseId, sourceBlockId: reference.blockId || '', version, order, ...labels[order], source: safeExamExercise(active), assessment: safeExamAssessment(reference.snapshot?.assessment || reference.assessment || {}), metrics: reference.metrics }
     }))).filter(Boolean)
     return { pdf, feedback, matrix: exercises.length ? { exercises, selectedAchievementIds: result.selectedAchievementIds.filter((id) => typeof id === 'string') } : null }

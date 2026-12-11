@@ -136,6 +136,8 @@ assert.equal(segmentArtifact.profile, exerciseRenderProfiles.segment)
 
 const statementCompilerCode = codeForCompiler(statementArtifact.code, statementArtifact.profile)
 assert.match(statementCompilerCode, /\\begin\{ejercicios\}/)
+assert.match(statementCompilerCode, /\\setlength\{\\parskip\}\{2mm\}/)
+assert.match(statementCompilerCode, /\\def\\list#1#2/)
 assert.match(statementCompilerCode, /\\ej/)
 assert.doesNotMatch(statementCompilerCode, /\\refstepcounter\{ejercicio\}/)
 assert.doesNotMatch(statementCompilerCode, /\\T\{12\}/)
@@ -143,6 +145,7 @@ assert.doesNotMatch(statementCompilerCode, /\\t\{5\}/)
 
 const segmentCompilerCode = codeForCompiler(segmentArtifact.code, segmentArtifact.profile)
 assert.match(segmentCompilerCode, /\\begin\{minipage\}\{8\.5cm\}/)
+assert.match(segmentCompilerCode, /\\begin\{minipage\}\{8\.5cm\}\s*\\setlength\{\\parskip\}\{2mm\}/)
 assert.doesNotMatch(segmentCompilerCode, /\\begin\{ejercicios\}/)
 assert.doesNotMatch(segmentCompilerCode, /\\(?:ej|ap)\b/)
 

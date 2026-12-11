@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cleanGenerationInstructions, documentGenerationInstructions, solutionGenerationInstruction } from '../functions/generationInstructions.js'
+import { cleanGenerationInstructions, documentGenerationInstructions, exerciseGenerationSourceType, solutionGenerationInstruction } from '../functions/generationInstructions.js'
 
 assert.equal(cleanGenerationInstructions('  Evita los radicales.  '), 'Evita los radicales.')
 assert.equal(cleanGenerationInstructions(undefined), '')
@@ -8,6 +8,11 @@ assert.equal(documentGenerationInstructions('generate', 'curriculum', ' Evita ra
 assert.equal(documentGenerationInstructions('align', 'curriculum', 'No alterar'), '')
 assert.equal(documentGenerationInstructions('exercise', 'exercise-image', ' No alterar '), 'No alterar')
 assert.equal(documentGenerationInstructions('exercise', 'exercise-image', ''), '')
+assert.equal(documentGenerationInstructions('exercise', 'exercise-instructions', ' Crea un problema '), 'Crea un problema')
+assert.equal(exerciseGenerationSourceType(1, '  '), 'exercise-image')
+assert.equal(exerciseGenerationSourceType(2, 'Crea una variante'), 'exercise-instructions')
+assert.equal(exerciseGenerationSourceType(0, ''), 'exercise-instructions')
+assert.equal(exerciseGenerationSourceType(0, 'Crea un ejercicio'), 'exercise-instructions')
 assert.equal(documentGenerationInstructions('generate', 'image', 'No alterar'), '')
 assert.equal(solutionGenerationInstruction(''), '')
 assert.match(solutionGenerationInstruction('  Utiliza Rolle.  '), /sin cambiar el enunciado/)

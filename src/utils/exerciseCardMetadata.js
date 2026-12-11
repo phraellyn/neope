@@ -56,14 +56,15 @@ export function versionHasWorkedSolution(version = {}) {
 export function exerciseSolutionOrigin(exercise, versionIndex = 0) {
   const version = exerciseVersion(exercise, versionIndex) || {}
   if (!versionHasWorkedSolution(version)) return 'unsolved'
-  return versionIndex > 0 || version.solucionIA || generatedAuthorFromInfo(versionInfo(version)) ? 'ai' : 'human'
+  const isVariation = version.versionOrigin ? version.versionOrigin === 'variant' : versionIndex > 0
+  return isVariation || version.solucionIA || generatedAuthorFromInfo(versionInfo(version)) ? 'ai' : 'human'
 }
 
 export function exerciseVersionAuthors(exercise, versionIndex = 0, humanAuthor = 'Carlos Sánchez Catalá') {
   const version = exerciseVersion(exercise, versionIndex) || {}
   const generatedAuthor = generatedAuthorFromInfo(versionInfo(version))
   const modelAuthor = exerciseModelLabel(version.modelo)
-  const isVariation = versionIndex > 0
+  const isVariation = version.versionOrigin ? version.versionOrigin === 'variant' : versionIndex > 0
   const statement = isVariation ? modelAuthor || generatedAuthor || 'IA' : generatedAuthor || humanAuthor
 
   let solution = 'Sin resolver'

@@ -21,6 +21,15 @@
   "hosting": {
     "target": "production",
     "public": "dist",
+    "headers": [
+      {
+        "source": "/exercise-version-schema.json",
+        "headers": [
+          { "key": "Access-Control-Allow-Origin", "value": "*" },
+          { "key": "Cache-Control", "value": "no-store" }
+        ]
+      }
+    ],
     "ignore": [
       "firebase.json",
       "**/.*",

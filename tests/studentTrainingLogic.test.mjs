@@ -70,6 +70,13 @@ assert.equal(mixedProgress.a1.count, 1)
 assert.equal(mixedProgress.b.count, 1, 'Los conceptos adicionales también reciben puntuación')
 assert.equal(selectTrainingCandidate([mixed, ...bank], ['a1'], nodes, [], { deferred: ['x:original', 'x:v1'] }).key, 'mixed:original', 'Un ejercicio descartado no se impone a otra opción disponible')
 assert.equal(selectTrainingCandidate(bank, ['a'], nodes, ['x:original']).key, 'x:v1')
+const promotedBank = [{ ...bank[0], ...bank[0].variaciones[0], id: 'x', versionId: 'v1', variaciones: [{ ...bank[0], id: 'original', variaciones: undefined }] }]
+assert.equal(selectTrainingCandidate(promotedBank, ['a'], nodes, ['x:original']).key, 'x:v1', 'La variante promovida mantiene su identidad y su historial de intentos')
+assert.equal(selectTrainingCandidate(promotedBank, ['a'], nodes, ['x:v1']).key, 'x:original', 'El antiguo original conserva su identidad al convertirse en variante')
+const separatedBank = [{ ...bank[0].variaciones[0], id: 'new', versionId: 'v1', trainingKey: 'x:v1', variaciones: [] }]
+assert.equal(selectTrainingCandidate(separatedBank, ['a'], nodes).key, 'x:v1', 'Una variante separada conserva la clave que impide repetir intentos')
+assert.equal(selectTrainingCandidate(separatedBank, ['a'], nodes, ['x:v1']), null, 'La separación no borra el historial del alumno')
+assert.equal(selectTrainingCandidate([{ ...separatedBank[0], studentTrainingPublished: false }], ['a'], nodes), null, 'La separación respeta la publicación individual')
 assert.equal(selectTrainingCandidate(bank, ['a'], nodes, [], { deferred: ['x:original'] }).key, 'x:v1', 'Una variante disponible precede al original descartado')
 assert.equal(selectTrainingCandidate(bank, ['a'], nodes, [], { deferred: ['x:original', 'x:v1'] }).key, 'x:original', 'Los descartados vuelven a aparecer en el orden en que se pospusieron')
 assert.equal(selectTrainingCandidate(bank, ['a'], nodes, ['x:v1'], { deferred: ['x:original'] }).key, 'x:original', 'El único ejercicio disponible sigue pudiendo proponerse')

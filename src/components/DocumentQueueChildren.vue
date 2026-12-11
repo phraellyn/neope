@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import ExercisePdfPreview from './ExercisePdfPreview.vue'
 import ExerciseFullPdfPreview from './ExerciseFullPdfPreview.vue'
 import ExerciseVariantSelector from './ExerciseVariantSelector.vue'
+import { resolveDocumentExerciseVersion } from '../../functions/exerciseVersionReference'
 
 defineOptions({ name: 'DocumentQueueChildren' })
 
@@ -36,6 +37,9 @@ function exerciseTitle(block) {
 function exerciseFor(block) {
   return block?.snapshot || exercisesById.value.get(block?.exerciseId) || null
 }
+function versionFor(block) {
+  return resolveDocumentExerciseVersion(exerciseFor(block), block)?.index ?? -1
+}
 
 </script>
 
@@ -56,7 +60,7 @@ function exerciseFor(block) {
       @drop.stop="emit('drop-block', $event, block.blockId, containerId)"
     >
       <header :class="{ 'document-tool-child-header--variants': block.type !== 'tool' }">
-        <ExerciseVariantSelector v-if="block.type !== 'tool'" :model-value="block.version || 0" :variations="exerciseFor(block)?.variaciones || []" :readiness="versionReadiness(exerciseFor(block))" compact class="document-child-variants" @update:model-value="emit('version-change', block, $event)" />
+        <ExerciseVariantSelector v-if="block.type !== 'tool'" :model-value="versionFor(block)" :variations="exerciseFor(block)?.variaciones || []" :readiness="versionReadiness(exerciseFor(block))" compact class="document-child-variants" @update:model-value="emit('version-change', block, $event)" />
         <v-icon :icon="block.type === 'tool' ? (toolFor(block)?.icon || 'mdi-tools') : 'mdi-file-document-outline'" size="15" />
         <strong>{{ block.type === 'tool' ? (toolFor(block)?.label || 'Herramienta') : exerciseTitle(block) }}</strong>
         <v-spacer v-if="block.type === 'tool'" />

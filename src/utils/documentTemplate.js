@@ -15,13 +15,19 @@ export function isInternalTemplate(template = {}) {
 export function upgradeExerciseParagraphSpacing(template = {}) {
   if (!/^(ejercicios|ejercicios-codigo)\.tex$/i.test(String(template.archivo || '').trim())) return template
   const code = String(template.codigo || '')
-  if (code.includes('% neope:exercise-paragraph-spacing')) return template
+  if (code.includes('% neope:exercise-paragraph-spacing-v2')) return template
   const declaration = /^(\\documentclass(?:\[[^\]]*\])?\s*\{[^}]+\})\s*$/m
   if (!declaration.test(code)) return template
-  const spacing = String.raw`% neope:exercise-paragraph-spacing
+  const spacing = String.raw`% neope:exercise-paragraph-spacing-v2
 \usepackage{etoolbox}
-\setlength{\parskip}{2mm}
-\AtBeginEnvironment{center}{\setlength{\topsep}{0pt}\setlength{\partopsep}{0pt}}`
+\AtBeginEnvironment{center}{\setlength{\topsep}{0pt}\setlength{\partopsep}{0pt}}
+\AtBeginDocument{%
+  \setlength{\parskip}{2mm}%
+  \apptocmd{\list}{\setlength{\parsep}{2mm}\setlength{\parskip}{2mm}}{}{}%
+  \apptocmd{\trivlist}{\setlength{\parsep}{2mm}\setlength{\parskip}{2mm}}{}{}%
+}`
+  const legacy = /% neope:exercise-paragraph-spacing[ \t]*\r?\n\\usepackage\{etoolbox\}\r?\n\\setlength\{\\parskip\}\{2mm\}\r?\n\\AtBeginEnvironment\{center\}\{\\setlength\{\\topsep\}\{0pt\}\\setlength\{\\partopsep\}\{0pt\}\}/
+  if (legacy.test(code)) return { ...template, codigo: code.replace(legacy, () => spacing) }
   return { ...template, codigo: code.replace(declaration, (_, line) => `${line}\n${spacing}`) }
 }
 

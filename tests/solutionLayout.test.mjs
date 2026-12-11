@@ -7,6 +7,7 @@ import {
   normalizeDisplayMathDelimiters,
   normalizeLatexTextAccents,
   normalizeModelEscapedNewlines,
+  normalizeMathRowSpacing,
   splitAlignedRows,
   splitOverloadedCompactRows,
 } from '../functions/solutionLayout.js'
@@ -75,6 +76,23 @@ assert.equal(hasLegacyDisplayMathDelimiters(legacyDisplay), true)
 const spacedRows = String.raw`\begin{array}{lc}x+1,&x<2\\[5pt]2x-1,&x>2\end{array}`
 assert.equal(normalizeDisplayMathDelimiters(spacedRows), spacedRows)
 assert.equal(hasLegacyDisplayMathDelimiters(spacedRows), false)
+
+const brokenSpacing = String.raw`\begin{aligned}a&=b\\ [5pt]
+&=c\\
+[2mm]&=d\\*  [1.5ex]&=e\end{aligned}`
+const repairedSpacing = String.raw`\begin{aligned}a&=b\\[5pt]
+&=c\\[2mm]&=d\\*[1.5ex]&=e\end{aligned}`
+assert.equal(normalizeMathRowSpacing(brokenSpacing), repairedSpacing)
+assert.equal(normalizeModelEscapedNewlines(brokenSpacing), repairedSpacing, 'La IA guarda el salto con su separación unida')
+assert.equal(normalizeMathRowSpacing(String.raw`\begin{array}{cc}a\\ [5pt]b\end{array}`), String.raw`\begin{array}{cc}a\\[5pt]b\end{array}`)
+assert.equal(normalizeMathRowSpacing(String.raw`\begin{array}{c}a\\   [ -0.5\baselineskip ]b\end{array}`), String.raw`\begin{array}{c}a\\[ -0.5\baselineskip ]b\end{array}`)
+assert.equal(normalizeMathRowSpacing(String.raw`\begin{aligned}a&=\begin{array}{c}b\\ [1mm]c\end{array}\\ [2ex]d\end{aligned}`), String.raw`\begin{aligned}a&=\begin{array}{c}b\\[1mm]c\end{array}\\[2ex]d\end{aligned}`)
+const bracketText = String.raw`\begin{array}{c}a\\ [0,1]\\ % comentario [5pt]
+b\end{array}`
+assert.equal(normalizeMathRowSpacing(bracketText), bracketText, 'No modifica corchetes que no son longitudes ni comentarios')
+const literalSpacing = String.raw`\begin{verbatim}\begin{aligned}a\\ [5pt]b\end{aligned}\end{verbatim}`
+assert.equal(normalizeMathRowSpacing(literalSpacing), literalSpacing)
+assert.equal(normalizeMathRowSpacing(String.raw`Fuera \\ [5pt] texto`), String.raw`Fuera \\ [5pt] texto`)
 
 const infoWithRegexCharacters = String.raw`\ej Ejercicio
 \info{Junio 2019 (coincidencias) -- B1}`

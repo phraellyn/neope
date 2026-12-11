@@ -8,7 +8,9 @@ import {
   doc,
   documentId,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit as firestoreLimit,
   onSnapshot,
   orderBy,
@@ -17,11 +19,12 @@ import {
   setDoc,
   startAfter,
   updateDoc,
+  where as firestoreWhere,
   writeBatch,
 } from 'firebase/firestore'
 import { httpsCallable } from 'firebase/functions'
 import { getIdTokenResult, onAuthStateChanged, signOut } from 'firebase/auth'
-import { deleteObject, getDownloadURL, listAll, ref as storageRef, uploadBytes } from 'firebase/storage'
+import { deleteObject, getBytes, getDownloadURL, getMetadata, listAll, ref as storageRef, uploadBytes } from 'firebase/storage'
 import { basicSetup } from 'codemirror'
 import { EditorState } from '@codemirror/state'
 import { Decoration, EditorView, keymap, ViewPlugin } from '@codemirror/view'
@@ -50,6 +53,7 @@ import AuthGateway from './components/AuthGateway.vue'
 import InvitationManager from './components/InvitationManager.vue'
 import TeacherSolutionStyle from './components/TeacherSolutionStyle.vue'
 import { normalizeSolutionStyle } from '../functions/solutionStyle.js'
+import { exerciseGenerationSourceType } from '../functions/generationInstructions.js'
 import LocalStudentDataTransfer from './components/LocalStudentDataTransfer.vue'
 import StudentPortal from './components/StudentPortal.vue'
 import RubricManager from './components/RubricManager.vue'
@@ -57,6 +61,9 @@ import { programmingDatesForGroup, programmingDocumentDate } from './services/pr
 import { calendarDateKey, calendarEventsForDate, calendarEventsForSlot, calendarExamEvents, calendarNotificationCount } from './utils/calendarEvents'
 import { calendarEntryAppliesToGroup } from './utils/programmingSchedule'
 import { calendarPushStatus, calendarPushSupported, disableCalendarPush, enableCalendarPush } from './services/calendarPush'
+import { exerciseVersionPreparationFingerprint, promoteExerciseVariant, splitExerciseVariant } from '../functions/exerciseVersionOperations'
+import { migrateDocumentVersionReferences } from '../functions/exerciseVersionMigration'
+import { copyExerciseAssetReferences } from './utils/exerciseAssetCopy'
 import { mathSubjects, normalizeHierarchySelection } from './data/mathCurriculum'
 import {
   deleteStudentIdentitiesEverywhere,
@@ -346,6 +353,8 @@ const isLoadingExercises = ref(false)
 const isLoadingMoreExercises = ref(false)
 const hasMoreExercises = ref(true)
 const isSavingExercise = ref(false)
+const isReorganizingExerciseVersion = ref(false)
+const isCheckingExerciseVersionRollout = ref(false)
 const isDeletingExercise = ref(false)
 const exerciseDeleteDialog = ref(false)
 const exerciseDeleteError = ref('')
@@ -3269,6 +3278,7 @@ function arrayBufferBase64(buffer) {
 async function exerciseFilesForAi() {
   const files = []
   let encodedSize = 0
+  if (activeExerciseFiles.value.length > 6) throw new Error('La generación admite hasta 6 archivos de referencia. Retira los que no necesites para esta generación.')
   for (const file of normalizeExerciseFiles(activeExerciseFiles.value).slice(0, 6)) {
     const response = await fetch(file.url)
     if (!response.ok) throw new Error(`No se ha podido leer ${file.originalName || file.nombre}.`)
@@ -3276,7 +3286,7 @@ async function exerciseFilesForAi() {
     const dataUrl = `data:${file.type || blob.type};base64,${arrayBufferBase64(await blob.arrayBuffer())}`
     encodedSize += dataUrl.length
     if (encodedSize > 7_500_000) throw new Error('Los archivos superan el tamaño máximo de 7,5 MB para analizarlos con IA.')
-    files.push({ name: file.compilerName, mimeType: file.type || blob.type, dataUrl })
+    files.push({ name: file.originalName || file.nombre || file.compilerName, compilerName: file.compilerName, mimeType: file.type || blob.type, dataUrl })
   }
   return files
 }
@@ -3303,14 +3313,15 @@ function gradingCriteriaFromGenerated(items = []) {
 function generatedExerciseStructure(generated) {
   const includeSolutions = exerciseSourceOptions.generateSolutions
   const includeGrading = exerciseSourceOptions.generateGradingCriteria
-  const parts = (generated.parts || []).map((part) => ({
+  const previous = activeExerciseStructure.value
+  const parts = (generated.parts || []).map((part, index) => ({
     id: globalThis.crypto?.randomUUID?.() || `part-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     enunciado: part.statement || '',
     respuesta: includeSolutions ? part.answer || '' : '',
     solucion: includeSolutions ? part.workedSolution || '' : '',
     puntuacion: Number(part.points) || 0,
     tiempo: Number(part.durationMinutes) || 0,
-    contenidos: exerciseSourceOptions.inferConcepts ? part.contentIds || [] : [],
+    contenidos: exerciseSourceOptions.inferConcepts ? part.contentIds || [] : previous.apartados?.[index]?.contenidos || [],
     gradingCriteria: includeGrading ? gradingCriteriaFromGenerated(part.achievements) : [],
   }))
   return aggregateExerciseStructure({
@@ -3324,14 +3335,14 @@ function generatedExerciseStructure(generated) {
     apartados: parts,
     final: '',
     info: generated.info || '',
-    contenidos: exerciseSourceOptions.inferConcepts ? generated.contentIds || [] : [],
-    contenidosGenerales: exerciseSourceOptions.inferConcepts ? generated.contentIds || [] : [],
+    contenidos: exerciseSourceOptions.inferConcepts ? generated.contentIds || [] : previous.contenidos || [],
+    contenidosGenerales: exerciseSourceOptions.inferConcepts ? generated.contentIds || [] : previous.contenidosGenerales || previous.contenidos || [],
     gradingCriteria: includeGrading ? gradingCriteriaFromGenerated(generated.achievements) : [],
   })
 }
 
 async function generateExerciseFromFiles() {
-  if (!activeExerciseFiles.value.length || isGeneratingExerciseFromFiles.value) return
+  if ((!activeExerciseFiles.value.length && !exerciseSourceInstructions.value.trim() && !exerciseStyleConceptIds().length) || isGeneratingExerciseFromFiles.value) return
   if (!isAppCheckConfigured) {
     exercisesError.value = 'App Check no está configurado en este entorno.'
     return
@@ -3344,13 +3355,13 @@ async function generateExerciseFromFiles() {
     const response = await httpsCallable(functions, 'generateDocumentContent', { timeout: 310_000 })({
       model: selectedAiModel.value,
       mode: 'exercise',
-      sourceType: 'exercise-image',
+      sourceType: exerciseGenerationSourceType(activeExerciseFiles.value.length, exerciseSourceInstructions.value),
       course: current.course || '',
       subjectId: current.subjectId || '',
       subjectTitle: currentSubject?.title || '',
-      selectedConceptIds: current.conceptIds,
+      selectedConceptIds: exerciseStyleConceptIds(),
       styleConceptIds: exerciseStyleConceptIds(),
-      concepts: exerciseGenerationConceptCatalog(),
+      concepts: exerciseGenerationConceptCatalog(exerciseStyleConceptIds()),
       subjectCatalog: mathSubjects.map((subject) => ({ id: subject.id, course: subject.course, title: subject.title })),
       generationOptions: { ...exerciseSourceOptions },
       instructions: exerciseSourceInstructions.value.trim(),
@@ -3396,7 +3407,7 @@ async function generateExerciseFromFiles() {
     exerciseSourceDialog.value = false
     mountLatexEditor()
   } catch (error) {
-    exercisesError.value = error?.message || 'No se ha podido crear el ejercicio a partir de los archivos.'
+    exercisesError.value = error?.message || 'No se ha podido generar el ejercicio.'
     showAppErrorToast(exercisesError.value, { copyText: exercisesError.value })
   } finally {
     isGeneratingExerciseFromFiles.value = false
@@ -4082,6 +4093,8 @@ function structuredVariationForSave(variation, previous = {}, previousExercise =
     figureGenerations: variation.figureGenerations || [],
     visualGeneration: variation.visualGeneration || previous.visualGeneration || null,
     modelo: variation.modelo || previous.modelo || null,
+    ...(variation.trainingKey || previous.trainingKey ? { trainingKey: variation.trainingKey || previous.trainingKey } : {}),
+    ...(variation.versionOrigin || previous.versionOrigin ? { versionOrigin: variation.versionOrigin || previous.versionOrigin } : {}),
     solucionIA: Boolean(variation.solucionIA),
     studentTrainingPublished: typeof variation.studentTrainingPublished === 'boolean' ? variation.studentTrainingPublished : previous.studentTrainingPublished === true,
     compilation: compilationStateAfterSave(previous.compilation, revision, sourceChanged),
@@ -4095,7 +4108,7 @@ function structuredVariationForSave(variation, previous = {}, previousExercise =
 }
 
 function exerciseStoredImagePaths(exercise = {}) {
-  return new Set([exercise, ...(exercise.variaciones || [])].flatMap((version) => [...(version.archivos || []), ...(version.imageHistory || [])]).map((file) => file.path).filter(Boolean))
+  return new Set([exercise, ...(exercise.variaciones || []), ...(exercise.archivedVersions || [])].flatMap((version) => [...(version.archivos || []), ...(version.imageHistory || [])]).map((file) => file.path).filter(Boolean))
 }
 
 async function stagePendingExerciseImages() {
@@ -4123,7 +4136,7 @@ async function stagePendingExerciseImages() {
 
 async function saveExercise(options = {}) {
   const closeAfterSave = options?.closeAfterSave !== false
-  if (!exerciseEditor.value.enunciado.trim()) return null
+  if (isReorganizingExerciseVersion.value || !exerciseEditor.value.enunciado.trim()) return null
   isSavingExercise.value = true
   exercisesError.value = ''
   try {
@@ -4166,6 +4179,7 @@ async function saveExercise(options = {}) {
     const nextStoragePaths = new Set([
       ...exercisePdfStoragePaths(persistedStructure),
       ...variaciones.flatMap((variation) => exercisePdfStoragePaths(variation)),
+      ...(previousData.archivedVersions || []).flatMap((variation) => exercisePdfStoragePaths(variation)),
     ])
     const pendingStorageCleanup = [...new Set([
       ...(previousData.pendingStorageCleanup || []),
@@ -4182,6 +4196,13 @@ async function saveExercise(options = {}) {
     const data = {
       ...persistedStructure,
       id: reference.id,
+      versionId: previousData.versionId || 'original',
+      ...(previousData.trainingKey ? { trainingKey: previousData.trainingKey } : {}),
+      ...(previousData.versionOrigin ? { versionOrigin: previousData.versionOrigin } : {}),
+      ...(previousData.modelo ? { modelo: previousData.modelo } : {}),
+      ...(Array.isArray(previousData.legacyVersionOrder) ? { legacyVersionOrder: previousData.legacyVersionOrder } : {}),
+      ...(Array.isArray(previousData.archivedVersions) ? { archivedVersions: previousData.archivedVersions } : {}),
+      ...(previousData.versionReferenceMigration ? { versionReferenceMigration: previousData.versionReferenceMigration } : {}),
       ownerId: previousData.ownerId || currentTeacherId.value,
       visibility: previousData.visibility === 'public' ? 'public' : 'private',
       curriculum,
@@ -4264,6 +4285,187 @@ async function saveExercise(options = {}) {
   }
 }
 
+function exerciseHasCompilationInProgress(exercise) {
+  return [exercise, ...(exercise?.variaciones || [])].some((version) => ['queued', 'compiling'].includes(version?.compilation?.status))
+}
+
+function transactionExerciseConceptIndex(transaction, exerciseId, previousIds, nextIds) {
+  const previous = exerciseConceptClosure(previousIds)
+  const next = exerciseConceptClosure(nextIds)
+  for (const id of next) if (!previous.has(id)) {
+    const concept = doc(db, 'especialidades', 'Matemáticas', 'conceptos', id)
+    transaction.set(concept, { conceptId: id }, { merge: true })
+    transaction.set(doc(concept, 'ejercicios', exerciseId), { exerciseId, conceptId: id })
+  }
+  for (const id of previous) if (!next.has(id)) transaction.delete(doc(db, 'especialidades', 'Matemáticas', 'conceptos', id, 'ejercicios', exerciseId))
+}
+
+async function migrateExerciseVersionDocuments(exerciseId, migrationId) {
+  const exerciseRef = doc(db, 'ejercicios', exerciseId)
+  const teacherId = currentTeacherId.value
+  if (!teacherId) throw new Error('La sesión de profesor ya no está disponible.')
+  const [documents, groups, drafts] = await Promise.all([
+    getDocsFromServer(collection(db, 'documentos')),
+    getDocsFromServer(firestoreQuery(collection(db, 'grupos'), firestoreWhere('teacherId', '==', teacherId))),
+    getDocsFromServer(collection(db, 'teachers', teacherId, 'documentDrafts')),
+  ])
+  const candidates = [...documents.docs, ...groups.docs, ...drafts.docs].filter((snapshot) => JSON.stringify(snapshot.data()).includes(exerciseId))
+  let migrated = 0
+  let unresolved = 0
+  for (const candidate of candidates) {
+    const result = await runTransaction(db, async (transaction) => {
+      const [exerciseSnapshot, current] = await Promise.all([transaction.get(exerciseRef), transaction.get(candidate.ref)])
+      if (!exerciseSnapshot.exists()) throw new Error('El ejercicio ya no existe; no se han podido completar sus referencias.')
+      if (!current.exists()) return { migrated: 0, missing: [] }
+      const migration = migrateDocumentVersionReferences(current.data(), new Map([[exerciseId, exerciseSnapshot.data()]]), { onlyExerciseId: exerciseId })
+      if (migration.migrated) transaction.set(candidate.ref, migration.document)
+      return migration
+    })
+    migrated += result.migrated
+    unresolved += result.missing.length
+  }
+  await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(exerciseRef)
+    if (snapshot.exists() && snapshot.data().versionReferenceMigration?.id === migrationId) {
+      transaction.update(exerciseRef, { versionReferenceMigration: { id: migrationId, pending: unresolved > 0, unresolved, migrated, updatedAt: new Date().toISOString() } })
+    }
+  })
+  return { migrated, unresolved }
+}
+
+async function retryExerciseVersionMigration() {
+  const exerciseId = exerciseEditor.value.id
+  const migrationId = exerciseEditor.value.versionReferenceMigration?.id
+  if (!exerciseId || !migrationId || isReorganizingExerciseVersion.value) return
+  isReorganizingExerciseVersion.value = true
+  try {
+    const result = await migrateExerciseVersionDocuments(exerciseId, migrationId)
+    const snapshot = await getDoc(doc(db, 'ejercicios', exerciseId))
+    if (snapshot.exists() && exerciseEditor.value.id === exerciseId) exerciseEditor.value.versionReferenceMigration = snapshot.data().versionReferenceMigration
+    showAppErrorToast(result.unresolved ? `Quedan ${result.unresolved} referencias antiguas sin identificar; no se han modificado.` : 'Las referencias antiguas se han actualizado.', { color: result.unresolved ? 'warning' : 'success', copy: false })
+  } catch (error) { showAppErrorToast(`No se han podido actualizar todas las referencias: ${error?.message || 'error de conexión'}`) }
+  finally { isReorganizingExerciseVersion.value = false }
+}
+
+async function reorganizeSelectedExerciseVersion(action) {
+  if (selectedExerciseVersion.value <= 0 || isCheckingExerciseVersionRollout.value || isReorganizingExerciseVersion.value || isSavingExercise.value || isCompiling.value) return
+  const editorAtStart = exerciseEditor.value
+  const versionAtStart = activeExerciseVersion.value
+  if (!isLocalStudentDemo) {
+    isCheckingExerciseVersionRollout.value = true
+    try {
+      const [published, backend] = await Promise.all([
+        fetch('https://neope.web.app/exercise-version-schema.json', { cache: 'no-store' }).then(async (response) => response.ok ? response.json() : null),
+        httpsCallable(functions, 'getExerciseVersionSchema')({}),
+      ])
+      if (!(Number(published?.version) >= 1 && Number(backend.data?.version) >= 1)) throw new Error('incompatible')
+    } catch {
+      showAppErrorToast('Antes de reorganizar variantes hay que publicar la actualización de compatibilidad para que los documentos y los alumnos sigan funcionando.', { color: 'warning', copy: false })
+      return
+    } finally { isCheckingExerciseVersionRollout.value = false }
+  }
+  if (exerciseEditor.value !== editorAtStart || activeExerciseVersion.value !== versionAtStart || selectedExerciseVersion.value <= 0) {
+    showAppErrorToast('La versión seleccionada ha cambiado. Vuelve a intentarlo.', { color: 'warning', copy: false })
+    return
+  }
+  const message = action === 'promote'
+    ? 'La variante seleccionada pasará a ser el ejercicio principal y el principal actual será una variante. Antes de continuar, actualiza otras pestañas de Neope que tengas abiertas. ¿Continuar?'
+    : 'La variante seleccionada se convertirá en un ejercicio independiente y dejará de mostrarse en este. Antes de continuar, actualiza otras pestañas de Neope que tengas abiertas. ¿Continuar?'
+  if (!window.confirm(message)) return
+  const saved = await saveExercise({ closeAfterSave: false })
+  if (!saved) return
+  const selected = saved.variaciones[selectedExerciseVersion.value - 1]
+  if (!selected?.id) { showAppErrorToast('No se encuentra la variante seleccionada.'); return }
+  isReorganizingExerciseVersion.value = true
+  const exerciseId = saved.id
+  const reference = doc(db, 'ejercicios', exerciseId)
+  const newReference = action === 'split' ? doc(collection(db, 'ejercicios')) : null
+  const copiedPaths = []
+  let committed = false
+  let transactionStarted = false
+  const migrationId = crypto.randomUUID()
+  try {
+    const before = await getDocFromServer(reference)
+    if (!before.exists()) throw new Error('El ejercicio ya no existe.')
+    const original = before.data()
+    const selectedIndex = (original.variaciones || []).findIndex((variant) => variant.id === selected.id)
+    if (selectedIndex < 0) throw new Error('La variante ha cambiado. Vuelve a abrir el ejercicio.')
+    if (exerciseHasCompilationInProgress(original)) throw new Error('Espera a que terminen las compilaciones de este ejercicio.')
+    if (['outdated', 'error'].includes(original.variaciones[selectedIndex]?.compilation?.status)) throw new Error('Compila primero la variante seleccionada para conservar sus PDF actualizados.')
+    // La miniatura y el estado de compilación pueden actualizarse solos. Solo
+    // se consideran conflictos los cambios que afectan a la versión elegida.
+    const initialPlan = splitExerciseVariant({ ...original, id: exerciseId }, selectedIndex, newReference?.id || '__preview__', () => crypto.randomUUID())
+    const selectedFingerprint = exerciseVersionPreparationFingerprint(initialPlan.created)
+    let preparedCopy = null
+    if (action === 'split') {
+      preparedCopy = await copyExerciseAssetReferences(initialPlan.created, async (path) => {
+        const source = storageRef(storage, path)
+        const [bytes, metadata] = await Promise.all([getBytes(source), getMetadata(source)])
+        const name = path.split('/').at(-1) || 'archivo'
+        const destinationPath = `ejercicios/${newReference.id}/importados/${crypto.randomUUID()}/${name}`
+        const destination = storageRef(storage, destinationPath)
+        await uploadBytes(destination, bytes, { contentType: metadata.contentType || 'application/octet-stream' })
+        copiedPaths.push(destinationPath)
+        return { path: destinationPath, url: await getDownloadURL(destination) }
+      })
+    }
+    transactionStarted = true
+    const result = await runTransaction(db, async (transaction) => {
+      const snapshot = await transaction.get(reference)
+      if (!snapshot.exists()) throw new Error('El ejercicio ya no existe.')
+      const current = snapshot.data()
+      if (exerciseHasCompilationInProgress(current)) throw new Error('Espera a que terminen las compilaciones de este ejercicio.')
+      const index = (current.variaciones || []).findIndex((variant) => variant.id === selected.id)
+      if (index < 0) throw new Error('La variante ya no está disponible.')
+      const currentPlan = splitExerciseVariant({ ...current, id: exerciseId }, index, newReference?.id || '__preview__', () => crypto.randomUUID())
+      if (exerciseVersionPreparationFingerprint(currentPlan.created) !== selectedFingerprint) throw new Error('La variante seleccionada ha cambiado mientras se preparaba la operación. Vuelve a intentarlo.')
+      if (['outdated', 'error'].includes(current.variaciones[index]?.compilation?.status)) throw new Error('Compila primero la variante seleccionada para conservar sus PDF actualizados.')
+      if (action === 'promote') {
+        const promoted = promoteExerciseVariant({ ...current, id: exerciseId }, index, () => crypto.randomUUID())
+        const oldConcepts = normalizeCurriculum(current.curriculum).conceptIds
+        const nextConcepts = Array.isArray(promoted.contenidos) ? promoted.contenidos : oldConcepts
+        promoted.curriculum = { ...normalizeCurriculum(current.curriculum), conceptIds: nextConcepts }
+        promoted.updatedAt = new Date().toISOString()
+        promoted.versionReferenceMigration = { id: migrationId, pending: true }
+        transaction.set(reference, promoted)
+        transactionExerciseConceptIndex(transaction, exerciseId, oldConcepts, nextConcepts)
+        return { source: promoted, created: null }
+      }
+      const plan = currentPlan
+      plan.source.updatedAt = new Date().toISOString()
+      plan.source.versionReferenceMigration = { id: migrationId, pending: true }
+      if (plan.created.compilation) preparedCopy.compilation = plan.created.compilation
+      transaction.set(reference, plan.source)
+      transaction.set(newReference, preparedCopy)
+      transactionExerciseConceptIndex(transaction, newReference.id, [], normalizeCurriculum(preparedCopy.curriculum).conceptIds)
+      return { source: plan.source, created: preparedCopy }
+    })
+    committed = true
+    const source = normalizeExercise(result.source)
+    const index = exercises.value.findIndex((exercise) => exercise.id === exerciseId)
+    if (index < 0) exercises.value.push(source); else exercises.value[index] = source
+    if (result.created) exercises.value = putExerciseFirst(exercises.value, normalizeExercise(result.created))
+    exerciseListSavedAt.set(exerciseId, ++exerciseListWriteGeneration)
+    if (newReference) exerciseListSavedAt.set(newReference.id, ++exerciseListWriteGeneration)
+    editExercise(source)
+    try {
+      const migration = await migrateExerciseVersionDocuments(exerciseId, migrationId)
+      if (exerciseEditor.value.id === exerciseId) exerciseEditor.value.versionReferenceMigration = { id: migrationId, pending: migration.unresolved > 0, unresolved: migration.unresolved, migrated: migration.migrated }
+      const message = action === 'promote' ? 'La variante es ahora el ejercicio principal.' : 'La variante se ha guardado como ejercicio independiente.'
+      showAppErrorToast(migration.unresolved ? `${message} Quedan ${migration.unresolved} referencias antiguas sin identificar.` : message, { color: migration.unresolved ? 'warning' : 'success', copy: false })
+    } catch (error) {
+      showAppErrorToast('El ejercicio se ha reorganizado, pero queda pendiente actualizar algunas referencias. Puedes reintentarlo desde el editor.', { color: 'warning', copy: false })
+      console.error('Error al migrar referencias de ejercicios:', error)
+    }
+  } catch (error) {
+    // Tras un fallo de red la transacción podría haberse confirmado en el
+    // servidor. En ese caso no se deben borrar archivos que ya estén en uso.
+    if (!committed && !transactionStarted) await Promise.allSettled(copiedPaths.map((path) => deleteObject(storageRef(storage, path))))
+    showAppErrorToast(error?.message || 'No se ha podido reorganizar la variante.')
+    console.error('Error al reorganizar la variante:', error)
+  } finally { isReorganizingExerciseVersion.value = false }
+}
+
 function requestDeleteExercise() {
   if (!isEditingPersistedExercise.value || isDeletingExercise.value) return
   exerciseDeleteError.value = ''
@@ -4290,7 +4492,11 @@ async function deleteExerciseStorage(exerciseId) {
 
 async function deleteExercise() {
   const exerciseId = exerciseEditor.value.id
-  if (!exerciseId || isDeletingExercise.value) return
+  if (!exerciseId || isDeletingExercise.value || isReorganizingExerciseVersion.value) return
+  if (exerciseEditor.value.archivedVersions?.length) {
+    exerciseDeleteError.value = 'Este ejercicio conserva versiones separadas necesarias para consultar documentos e intentos anteriores; por ahora no se puede eliminar.'
+    return
+  }
 
   isDeletingExercise.value = true
   exerciseDeleteError.value = ''
@@ -5423,6 +5629,7 @@ onBeforeUnmount(() => {
 
 <template>
   <v-app>
+    <v-overlay :model-value="isReorganizingExerciseVersion" persistent class="align-center justify-center"><div class="text-center pa-5"><v-progress-circular indeterminate color="primary" /><p class="mt-3">Preparando la versión y sus archivos…</p></div></v-overlay>
     <div v-if="isLocalStudentDemo" role="status" style="position: fixed; z-index: 9999; right: 8px; bottom: 8px; padding: 4px 10px; border-radius: 4px; background: #274f7d; color: white; font-size: 12px; pointer-events: none">Prueba local · Datos de ejemplo</div>
     <AuthGateway v-if="!authReady || !authUser || !authRole" />
     <StudentPortal v-else-if="authRole === 'student'" />
@@ -5484,7 +5691,7 @@ onBeforeUnmount(() => {
     <v-app-bar flat class="app-bar" height="76">
       <v-btn icon="mdi-menu" variant="text" class="d-md-none" aria-label="Abrir menú" @click="drawer = !drawer" />
       <template v-if="active === 'Ejercicios' && exerciseView === 'edit'">
-        <v-btn variant="text" prepend-icon="mdi-arrow-left" class="app-toolbar-back" :disabled="isSavingExercise || isGeneratingVariation || exerciseVisuals.busy || isCompiling" @click="cancelExerciseEdit">Volver</v-btn>
+        <v-btn variant="text" prepend-icon="mdi-arrow-left" class="app-toolbar-back" :disabled="isCheckingExerciseVersionRollout || isReorganizingExerciseVersion || isSavingExercise || isGeneratingVariation || exerciseVisuals.busy || isCompiling" @click="cancelExerciseEdit">Volver</v-btn>
         <v-spacer />
         <v-btn-toggle
           :model-value="selectedExerciseVersion"
@@ -5492,7 +5699,7 @@ onBeforeUnmount(() => {
           density="compact"
           class="exercise-version-selector"
           aria-label="Variación del ejercicio"
-          :disabled="isCompiling || isSavingExercise || isGeneratingVariation || exerciseVisuals.busy || isUploadingExerciseFiles"
+          :disabled="isCheckingExerciseVersionRollout || isReorganizingExerciseVersion || isCompiling || isSavingExercise || isGeneratingVariation || exerciseVisuals.busy || isUploadingExerciseFiles"
           @update:model-value="selectExerciseVersion"
         >
           <v-btn :value="0" aria-label="Ejercicio original">0</v-btn>
@@ -5504,7 +5711,10 @@ onBeforeUnmount(() => {
             :title="variation.modelo ? `Generada con ${variation.modelo}` : `Variación ${index + 1}`"
           >{{ index + 1 }}</v-btn>
         </v-btn-toggle>
-        <v-tooltip text="Generar una variante con IA" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-dice-multiple-outline" variant="tonal" color="primary" rounded="circle" class="mx-2" aria-label="Generar variante con IA" :loading="isGeneratingVariation" :disabled="!exerciseEditor.enunciado.trim() || isSavingExercise || isGeneratingVariation" @click="openVariationGeneration()" /></template></v-tooltip>
+        <v-tooltip v-if="exerciseEditor.versionReferenceMigration?.pending" text="Reintentar actualización de referencias antiguas" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-link-variant-plus" variant="text" rounded="circle" color="warning" aria-label="Reintentar actualización de referencias antiguas" :disabled="isReorganizingExerciseVersion || isSavingExercise || isCompiling" @click="retryExerciseVersionMigration" /></template></v-tooltip>
+        <v-tooltip v-if="selectedExerciseVersion > 0" text="Convertir esta variante en principal" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-star-check-outline" variant="text" rounded="circle" aria-label="Convertir variante en principal" :loading="isReorganizingExerciseVersion || isCheckingExerciseVersionRollout" :disabled="isSavingExercise || isGeneratingVariation || exerciseVisuals.busy || isCompiling || isUploadingExerciseFiles" @click="reorganizeSelectedExerciseVersion('promote')" /></template></v-tooltip>
+        <v-tooltip v-if="selectedExerciseVersion > 0" text="Convertir esta variante en un ejercicio independiente" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-file-export-outline" variant="text" rounded="circle" aria-label="Separar variante como ejercicio nuevo" :disabled="isCheckingExerciseVersionRollout || isReorganizingExerciseVersion || isSavingExercise || isGeneratingVariation || exerciseVisuals.busy || isCompiling || isUploadingExerciseFiles" @click="reorganizeSelectedExerciseVersion('split')" /></template></v-tooltip>
+        <v-tooltip text="Generar una variante con IA" location="bottom"><template #activator="{ props }"><v-btn v-bind="props" icon="mdi-dice-multiple-outline" variant="tonal" color="primary" rounded="circle" class="mx-2" aria-label="Generar variante con IA" :loading="isGeneratingVariation" :disabled="!exerciseEditor.enunciado.trim() || isReorganizingExerciseVersion || isSavingExercise || isGeneratingVariation" @click="openVariationGeneration()" /></template></v-tooltip>
         <v-spacer />
         <v-tooltip v-if="isEditingPersistedExercise" text="Eliminar ejercicio" location="bottom">
           <template #activator="{ props }">
@@ -6088,7 +6298,7 @@ onBeforeUnmount(() => {
                     <v-tab value="code">Código</v-tab>
                     <v-tab value="contents">Contenidos</v-tab>
                     <v-tab value="grading">Criterios de calificación</v-tab>
-                    <v-tab value="files">Archivos</v-tab>
+                    <v-tab value="files">Indicaciones</v-tab>
                   </v-tabs>
                   <v-spacer />
                   <span v-if="exerciseEditorTab === 'contents'" class="exercise-content-toolbar-label">{{ selectedContentTargetLabel() }}</span>
@@ -6139,14 +6349,15 @@ onBeforeUnmount(() => {
                   <input ref="exerciseAttachmentInput" type="file" accept=".png,.jpg,.jpeg,.pdf,image/png,image/jpeg,application/pdf" multiple hidden @change="uploadExerciseFiles" />
                   <div class="exercise-files-actions">
                     <div>
-                      <strong>Archivos del ejercicio</strong>
-                      <span>Arrastra aquí imágenes o archivos PDF, o utiliza el botón para añadirlos.</span>
+                      <strong>Indicaciones para la IA</strong>
+                      <span>Describe el ejercicio y añade archivos de referencia si lo necesitas. Si solo adjuntas archivos, se transcribirán.</span>
                     </div>
                     <div class="exercise-files-action-buttons">
-                      <v-btn v-if="activeExerciseFiles.length" color="primary" variant="tonal" prepend-icon="mdi-auto-fix" @click="exerciseSourceDialog = true">Generar desde archivos</v-btn>
+                      <v-btn color="primary" variant="tonal" prepend-icon="mdi-auto-fix" :disabled="!exerciseSourceInstructions.trim() && !activeExerciseFiles.length && !exerciseStyleConceptIds().length" @click="exerciseSourceDialog = true">Generar</v-btn>
                       <v-btn color="primary" variant="tonal" prepend-icon="mdi-paperclip-plus" :loading="isUploadingExerciseFiles" @click="openExerciseFilePicker">Añadir archivos</v-btn>
                     </div>
                   </div>
+                  <v-textarea v-model="exerciseSourceInstructions" class="mb-4" label="¿Qué ejercicio quieres generar?" placeholder="Describe el ejercicio y menciona los archivos de referencia si los necesitas." rows="5" auto-grow maxlength="3000" variant="outlined" hint="También se tendrán en cuenta los contenidos seleccionados en el ejercicio." persistent-hint :disabled="isGeneratingExerciseFromFiles" />
                   <div v-if="activeExerciseFiles.length" class="exercise-files-list">
                     <v-card v-for="file in activeExerciseFiles" :key="file.path" variant="outlined" class="exercise-file-card">
                       <v-icon :icon="file.type.startsWith('image/') ? 'mdi-file-image-outline' : 'mdi-file-outline'" color="primary" size="28" />
@@ -6716,10 +6927,10 @@ onBeforeUnmount(() => {
       <v-card>
         <v-card-title class="d-flex align-center"><v-icon icon="mdi-image-auto-adjust" class="mr-2" />Crear ejercicio con IA</v-card-title>
         <v-card-text>
-          <p class="mb-4">Elige qué partes debe completar el modelo a partir de las imágenes o PDF adjuntos.</p>
+          <p class="mb-4">Elige qué partes debe completar la IA con tus indicaciones, los contenidos seleccionados y los archivos de referencia que hayas añadido.</p>
           <v-select v-model="selectedAiModel" :items="aiModelOptions" item-title="title" item-value="value" label="Modelo de IA" variant="outlined" density="compact" :disabled="isGeneratingExerciseFromFiles" />
           <div class="exercise-source-options">
-            <v-checkbox v-model="exerciseSourceOptions.transcribeLatex" label="Transcribir y maquetar el código LaTeX" hide-details density="compact" />
+            <v-checkbox v-model="exerciseSourceOptions.transcribeLatex" label="Generar el enunciado y su código LaTeX" hide-details density="compact" />
             <v-checkbox v-model="exerciseSourceOptions.inferClassification" label="Elegir curso y asignatura" hide-details density="compact" />
             <v-checkbox v-model="exerciseSourceOptions.inferConcepts" label="Elegir contenidos" hide-details density="compact" />
             <v-checkbox v-model="exerciseSourceOptions.generateGradingCriteria" label="Crear criterios de calificación" hide-details density="compact" />

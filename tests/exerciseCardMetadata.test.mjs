@@ -26,6 +26,11 @@ assert.deepEqual(exerciseVersionAuthors({ enunciado: '\\ej Ejercicio' }), {
   statement: 'Carlos Sánchez Catalá',
   solution: 'Sin resolver',
 })
+
+assert.deepEqual(exerciseVersionAuthors({
+  enunciado: '\\ej Variante\\begin{solucion}Desarrollo\\end{solucion}', versionOrigin: 'variant', modelo: 'google/gemini-3.7-flash',
+  variaciones: [{ enunciado: '\\ej Original\\begin{solucion}Desarrollo\\end{solucion}', versionOrigin: 'original' }],
+}, 1), { statement: 'Carlos Sánchez Catalá', solution: 'Carlos Sánchez Catalá' }, 'El original sigue figurando como humano tras pasar a variante')
 assert.deepEqual(exerciseVersionAuthors({
   enunciado: '\\ej Ejercicio\\begin{solucion}Desarrollo\\end{solucion}',
   info: 'Generado por GPT-5.6 Sol',
