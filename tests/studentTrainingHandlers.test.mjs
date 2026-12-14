@@ -28,6 +28,9 @@ assert.equal(pdfStoragePath({ storagePath: 'ejercicios/ex2/solution.pdf' }, 'ex1
 const request = (data) => ({ auth: { uid: 'user', token: { role: 'student', studentCode: 'ABC234' } }, data: { groupId: 'g1', ...data } })
 await assert.rejects(() => api.publishedExam(request({ itemId: 'exam' })), /no está publicado/)
 store.set('grupos/g1/studentPublications/result-exam', { visible: true })
+store.get('documentos/doc').programming = { date: '2999-01-01' }
+await assert.rejects(() => api.publishedExam(request({ itemId: 'exam' })), /todavía no está disponible/, 'Ni una publicación anticipada permite acceder al examen futuro')
+delete store.get('documentos/doc').programming
 const publishedExam = await api.publishedExam(request({ itemId: 'exam' }))
 assert.equal(publishedExam.pdf.kind, 'statement')
 assert.equal(publishedExam.matrix.exercises[0].exerciseId, 'ex1')

@@ -4,6 +4,8 @@ import { isInternalTemplate, migrateDocumentTemplate, readDocumentTemplate, upgr
 import { updateDocumentAssessmentStructure } from './utils/documentAssessmentPlacement'
 import {
   collection,
+  arrayRemove,
+  arrayUnion,
   deleteDoc,
   doc,
   documentId,
@@ -57,8 +59,9 @@ import { exerciseGenerationSourceType } from '../functions/generationInstruction
 import LocalStudentDataTransfer from './components/LocalStudentDataTransfer.vue'
 import StudentPortal from './components/StudentPortal.vue'
 import RubricManager from './components/RubricManager.vue'
-import { programmingDatesForGroup, programmingDocumentDate } from './services/programmingRepository'
+import { loadAndSynchronizeProgrammingDays, programmingDatesForGroup, programmingDocumentDate } from './services/programmingRepository'
 import { calendarDateKey, calendarEventsForDate, calendarEventsForSlot, calendarExamEvents, calendarNotificationCount } from './utils/calendarEvents'
+import { rescheduledExamData, updateExamAssessmentDate } from './utils/calendarExamReschedule'
 import { calendarEntryAppliesToGroup } from './utils/programmingSchedule'
 import { calendarPushStatus, calendarPushSupported, disableCalendarPush, enableCalendarPush } from './services/calendarPush'
 import { exerciseVersionPreparationFingerprint, promoteExerciseVariant, splitExerciseVariant } from '../functions/exerciseVersionOperations'
@@ -187,7 +190,7 @@ const calendarManualEvents = ref([])
 const calendarDocuments = ref([])
 const calendarEventSaving = ref(false)
 const calendarEventsError = ref('')
-const calendarEventForm = reactive({ id: '', type: 'interview', title: '', date: '', time: '', location: '', notes: '', groupId: '', studentId: '', interviewMode: 'presencial' })
+const calendarEventForm = reactive({ id: '', automatic: false, documentId: '', originalDate: '', type: 'interview', title: '', date: '', time: '', location: '', notes: '', groupId: '', studentId: '', interviewMode: 'presencial' })
 const calendarStudentOptionsByGroup = ref({})
 const calendarStudentsLoading = ref(false)
 const calendarStudentsError = ref('')
@@ -219,21 +222,63 @@ watch(calendarDialog, (open) => { if (!open) { calendarStudentOptionsByGroup.val
 function eventsOnDate(date) { return date ? calendarEventsForDate(calendarEvents.value, calendarDateKey(date)) : [] }
 function eventsInSlot(date, module) { return calendarEventsForSlot(calendarEvents.value, calendarDateKey(date), module.start, module.end) }
 function openCalendarEvent(date, module, event = null) {
-  if (event?.automatic) return
   calendarEventsError.value = ''
   calendarStudentsError.value = ''
-  Object.assign(calendarEventForm, { id: event?.id || '', type: event?.type || 'interview', title: event?.title || '', date: event?.date || calendarDateKey(date), time: event?.time || module.start, location: event?.location || '', notes: event?.notes || '', groupId: event?.groupId || '', studentId: event?.studentId || '', interviewMode: event?.interviewMode === 'telefonica' ? 'telefonica' : 'presencial' })
+  Object.assign(calendarEventForm, { id: event?.id || '', automatic: Boolean(event?.automatic), documentId: event?.documentId || '', originalDate: event?.date || '', type: event?.type || 'interview', title: event?.title || '', date: event?.date || calendarDateKey(date), time: event?.time || module?.start || '', location: event?.location || '', notes: event?.notes || '', groupId: event?.groupId || '', studentId: event?.studentId || '', interviewMode: event?.interviewMode === 'telefonica' ? 'telefonica' : 'presencial' })
   calendarEventDialog.value = true
+}
+async function saveAutomaticExam() {
+  const group = teacherGroups.value.find((item) => item.id === calendarEventForm.groupId)
+  if (!group || !calendarEventForm.documentId) throw new Error('No se encuentra el grupo o el documento del examen.')
+  let session = null
+  if (calendarEventForm.date !== calendarEventForm.originalDate) {
+    const days = await loadAndSynchronizeProgrammingDays({ group, calendar: schoolCalendar.value, teacherId: currentTeacherId.value })
+    const candidates = days.filter((day) => day.date === calendarEventForm.date && day.sessionType === 'teaching')
+    if (!candidates.length) throw new Error('En esa fecha no hay una sesión lectiva de este grupo en la programación.')
+    session = candidates.find((day) => { const module = scheduleModules.value[day.moduleIndex]; return module && calendarEventForm.time >= module.start && calendarEventForm.time < module.end }) || candidates.find((day) => day.primaryForDate) || candidates[0]
+  }
+  const documentRef = doc(db, 'documentos', calendarEventForm.documentId)
+  const groupRef = doc(db, 'grupos', group.id)
+  const updated = await runTransaction(db, async (transaction) => {
+    const [documentSnapshot, groupSnapshot] = await Promise.all([transaction.get(documentRef), transaction.get(groupRef)])
+    if (!documentSnapshot.exists() || !groupSnapshot.exists()) throw new Error('El documento o el grupo ya no están disponibles.')
+    const document = documentSnapshot.data() || {}
+    if (programmingDocumentDate(document) !== calendarEventForm.originalDate) throw new Error('La fecha del examen ha cambiado. Cierra el diálogo y vuelve a abrirlo.')
+    const oldDayId = document.programming?.programmingDayId
+    const oldDayRef = session && oldDayId && oldDayId !== session.id ? doc(db, 'grupos', group.id, 'programmingDays', oldDayId) : null
+    const oldDay = oldDayRef ? await transaction.get(oldDayRef) : null
+    const changed = rescheduledExamData(document, calendarEventForm.date, calendarEventForm.time, session, calendarEventForm.location)
+    changed.programming.groupId ||= group.id
+    transaction.update(documentRef, { programming: changed.programming, campos: changed.campos, updatedAt: new Date().toISOString() })
+    const groupData = groupSnapshot.data() || {}
+    if (Array.isArray(groupData.evaluation?.structure)) {
+      transaction.update(groupRef, { 'evaluation.structure': updateExamAssessmentDate(groupData.evaluation.structure, calendarEventForm.documentId, changed.programming), updatedAt: new Date().toISOString() })
+    }
+    const movedReference = Boolean(oldDay?.exists() && (oldDay.data()?.documentIds || []).includes(calendarEventForm.documentId))
+    if (movedReference) {
+      transaction.update(oldDayRef, { documentIds: arrayRemove(calendarEventForm.documentId) })
+      transaction.update(doc(db, 'grupos', group.id, 'programmingDays', session.id), { documentIds: arrayUnion(calendarEventForm.documentId) })
+    }
+    return { ...changed, movedReference: movedReference ? { from: oldDayId, to: session.id } : null }
+  })
+  teacherGroups.value = teacherGroups.value.map((entry) => {
+    if (entry.id !== group.id) return entry
+    if (Array.isArray(entry.evaluaciones?.estructura)) return { ...entry, evaluaciones: { ...entry.evaluaciones, estructura: updateExamAssessmentDate(entry.evaluaciones.estructura, calendarEventForm.documentId, updated.programming) } }
+    if (Array.isArray(entry.evaluation?.structure)) return { ...entry, evaluation: { ...entry.evaluation, structure: updateExamAssessmentDate(entry.evaluation.structure, calendarEventForm.documentId, updated.programming) } }
+    return entry
+  })
+  if (selectedCareerGroupId.value === group.id) programmingRef.value?.updateProgrammingDocument?.(calendarEventForm.documentId, { programming: updated.programming, campos: updated.campos }, updated.movedReference)
 }
 async function saveCalendarEvent() {
   if (!currentTeacherId.value || calendarEventSaving.value || !calendarEventForm.date || !/^\d{2}:\d{2}$/.test(calendarEventForm.time)) return
   calendarEventSaving.value = true; calendarEventsError.value = ''
   try {
+    if (calendarEventForm.automatic) { await saveAutomaticExam(); calendarEventDialog.value = false; return }
     const items = collection(db, 'teachers', currentTeacherId.value, 'calendarEvents')
     const reference = calendarEventForm.id ? doc(items, calendarEventForm.id) : doc(items)
     await setDoc(reference, { type: calendarEventForm.type, title: calendarEventForm.title.trim() || calendarEventTypes.find((type) => type.value === calendarEventForm.type)?.title || 'Evento', date: calendarEventForm.date, time: calendarEventForm.time, location: calendarEventForm.location.trim(), notes: calendarEventForm.notes.trim(), groupId: calendarEventForm.type === 'interview' ? calendarEventForm.groupId : '', studentId: calendarEventForm.type === 'interview' ? calendarEventForm.studentId : '', interviewMode: calendarEventForm.type === 'interview' ? calendarEventForm.interviewMode : '', updatedAt: new Date().toISOString() }, { merge: true })
     calendarEventDialog.value = false
-  } catch (error) { calendarEventsError.value = 'No se ha podido guardar el evento.'; console.error(error) }
+  } catch (error) { calendarEventsError.value = error?.message || 'No se ha podido guardar el evento.'; console.error(error) }
   finally { calendarEventSaving.value = false }
 }
 async function deleteCalendarEvent() {
@@ -6671,7 +6716,7 @@ onBeforeUnmount(() => {
               <span v-if="day && displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))?.mensaje" class="calendar-day-message">{{ displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day)).mensaje }}</span>
               <span v-if="day && displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))?.lectivo === false" class="calendar-day-status">No lectivo</span>
               <span v-if="day && displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))?.cursos?.length" class="calendar-day-courses">{{ calendarTypeCourses(displayedSchoolCalendarEntry(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))) }}</span>
-              <div v-if="day" class="calendar-day-events"><span v-for="event in eventsOnDate(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))" :key="event.id" :class="['calendar-event-chip', calendarEventClass(event.type)]" :title="calendarEventLabel(event)">{{ event.time }} {{ calendarEventLabel(event) }}</span></div>
+              <div v-if="day" class="calendar-day-events"><button v-for="event in eventsOnDate(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day))" :key="event.id" type="button" :class="['calendar-event-chip', calendarEventClass(event.type)]" :title="calendarEventLabel(event)" @click.stop="openCalendarEvent(new Date(shownMonth.getFullYear(), shownMonth.getMonth(), day), { start: event.time }, event)">{{ event.time }} {{ calendarEventLabel(event) }}</button></div>
             </div>
           </div>
           <div v-else-if="calendarMode === 'week'" class="week-calendar" :class="{ 'schedule-configuring': scheduleConfigMode }">
@@ -6686,8 +6731,8 @@ onBeforeUnmount(() => {
                   <small>{{ displayedSchoolCalendarEntry(date).lectivo === false ? 'No lectivo' : 'Lectivo' }}</small>
                   <small v-if="displayedSchoolCalendarEntry(date).cursos?.length">{{ calendarTypeCourses(displayedSchoolCalendarEntry(date)) }}</small>
                 </span>
-                <small v-for="event in eventsOnDate(date).filter(item => item.automatic && !item.time)" :key="event.id" class="calendar-unscheduled">{{ event.title }} · {{ event.group }} (sin horario)</small>
-                <button v-for="event in eventsOnDate(date).filter(item => !item.automatic && item.time && !scheduleModules.some(module => item.time >= module.start && item.time < module.end))" :key="event.id" type="button" :class="['calendar-event-chip', calendarEventClass(event.type)]" @click.stop="openCalendarEvent(date, { start: event.time }, event)">{{ event.time }} {{ calendarEventLabel(event) }}</button>
+                <button v-for="event in eventsOnDate(date).filter(item => item.automatic && !item.time)" :key="event.id" type="button" class="calendar-unscheduled" @click.stop="openCalendarEvent(date, { start: '' }, event)">{{ event.title }} · {{ event.group }} (sin horario)</button>
+                <button v-for="event in eventsOnDate(date).filter(item => item.time && !scheduleModules.some(module => item.time >= module.start && item.time < module.end))" :key="event.id" type="button" :class="['calendar-event-chip', calendarEventClass(event.type)]" @click.stop="openCalendarEvent(date, { start: event.time }, event)">{{ event.time }} {{ calendarEventLabel(event) }}</button>
               </div>
             </div>
             <div v-for="(module, moduleIndex) in scheduleModules" :key="`${moduleIndex}-${module.start}-${module.end}`" class="schedule-row" :class="{ 'schedule-break': module.break }" :style="{ '--duration': module.minutes }">
@@ -6765,8 +6810,7 @@ onBeforeUnmount(() => {
                 </span>
                 <div v-if="!scheduleConfigMode && eventsInSlot(date, module).length" class="calendar-slot-events">
                   <template v-for="event in eventsInSlot(date, module)" :key="event.id">
-                    <span v-if="event.automatic" :class="['calendar-event-chip', calendarEventClass(event.type)]" :title="`${event.title} · ${event.group}${event.location ? ' · ' + event.location : ''}`">{{ event.time }} {{ event.title }} · {{ event.group }}</span>
-                    <button v-else type="button" :class="['calendar-event-chip', calendarEventClass(event.type)]" :title="[calendarEventLabel(event), event.location, event.notes].filter(Boolean).join(' · ')" @click.stop="openCalendarEvent(date, module, event)" @keydown.stop>{{ event.time }} {{ calendarEventLabel(event) }}</button>
+                    <button type="button" :class="['calendar-event-chip', calendarEventClass(event.type)]" :title="[calendarEventLabel(event), event.location, event.notes].filter(Boolean).join(' · ')" @click.stop="openCalendarEvent(date, module, event)" @keydown.stop>{{ event.time }} {{ calendarEventLabel(event) }}</button>
                   </template>
                 </div>
                 <span v-if="scheduleConfigMode" class="schedule-cell-actions">
@@ -6839,10 +6883,10 @@ onBeforeUnmount(() => {
 
     <v-dialog v-model="calendarEventDialog" max-width="520">
       <v-card rounded="sm">
-        <v-card-title>{{ calendarEventForm.id ? 'Editar evento' : 'Nuevo evento' }}</v-card-title>
+        <v-card-title>{{ calendarEventForm.automatic ? 'Editar examen' : calendarEventForm.id ? 'Editar evento' : 'Nuevo evento' }}</v-card-title>
         <v-card-text>
           <v-alert v-if="calendarEventsError" type="error" density="compact" class="mb-3">{{ calendarEventsError }}</v-alert>
-          <v-select v-model="calendarEventForm.type" :items="calendarEventTypes" label="Tipo de evento" />
+          <v-select v-model="calendarEventForm.type" :items="calendarEventTypes" label="Tipo de evento" :disabled="calendarEventForm.automatic" />
           <template v-if="calendarEventForm.type === 'interview'">
             <v-select v-model="calendarEventForm.groupId" :items="calendarGroupOptions" label="Curso y grupo" clearable @update:model-value="calendarEventForm.studentId = ''" />
             <v-autocomplete v-model="calendarEventForm.studentId" :items="calendarStudentOptions" label="Alumno" :disabled="!calendarEventForm.groupId" :loading="calendarStudentsLoading" clearable no-data-text="No hay alumnos disponibles" />
@@ -6856,16 +6900,17 @@ onBeforeUnmount(() => {
             <v-alert v-if="calendarStudentsError" type="warning" density="compact" class="mb-3">{{ calendarStudentsError }}</v-alert>
             <p class="text-caption mb-3">Los nombres se consultan en las fichas locales de este dispositivo.</p>
           </template>
-          <v-text-field v-model="calendarEventForm.title" label="Título (opcional)" />
+          <v-text-field v-model="calendarEventForm.title" :label="calendarEventForm.automatic ? 'Examen' : 'Título (opcional)'" :readonly="calendarEventForm.automatic" />
           <div class="calendar-event-form-datetime">
             <v-text-field v-model="calendarEventForm.date" label="Fecha" type="date" />
             <v-text-field v-model="calendarEventForm.time" label="Hora" type="time" />
           </div>
           <v-text-field v-model="calendarEventForm.location" label="Lugar (opcional)" />
-          <v-textarea v-model="calendarEventForm.notes" label="Comentario (opcional)" rows="2" auto-grow />
+          <v-textarea v-if="!calendarEventForm.automatic" v-model="calendarEventForm.notes" label="Comentario (opcional)" rows="2" auto-grow />
+          <p v-if="calendarEventForm.automatic && calendarEventForm.date !== calendarEventForm.originalDate" class="text-caption">La fecha se actualizará en la programación y los datos del documento. Para cambiarla en el PDF ya generado, edita y vuelve a generar el documento.</p>
         </v-card-text>
         <v-card-actions>
-          <v-btn v-if="calendarEventForm.id" color="error" variant="text" :disabled="calendarEventSaving" @click="deleteCalendarEvent">Eliminar</v-btn>
+          <v-btn v-if="calendarEventForm.id && !calendarEventForm.automatic" color="error" variant="text" :disabled="calendarEventSaving" @click="deleteCalendarEvent">Eliminar</v-btn>
           <v-spacer />
           <v-btn variant="text" :disabled="calendarEventSaving" @click="calendarEventDialog = false">Cancelar</v-btn>
           <v-btn color="primary" variant="flat" :loading="calendarEventSaving" :disabled="!calendarEventForm.date || !calendarEventForm.time" @click="saveCalendarEvent">Guardar</v-btn>

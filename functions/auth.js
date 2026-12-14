@@ -3,7 +3,9 @@ import { getApps, initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { FieldValue, getFirestore } from 'firebase-admin/firestore'
 import { HttpsError, onCall } from 'firebase-functions/v2/https'
-import { publishedResultDocumentIds, publishedStudentData } from './studentPublication.js'
+import { madridToday, publishedResultDocumentIds, publishedStudentData } from './studentPublication.js'
+import { upcomingExamConceptIds, upcomingExamReferences } from './studentUpcomingExam.js'
+import { DEFAULT_SCHEDULE_TIME_POINTS } from './examSchedule.js'
 
 const REGION = 'europe-west1'
 const ADMIN_EMAIL = 'carlos.s@educa.madrid.org'
@@ -481,6 +483,12 @@ async function studentDashboard(request) {
     const student = await group.ref.collection('alumnos').doc(code).get()
     if (!student.exists) return null
     const data = group.data()
+    let timePoints = DEFAULT_SCHEDULE_TIME_POINTS
+    if (typeof data.teacherId === 'string' && data.teacherId && !data.teacherId.includes('/') && typeof data.academicYear === 'string' && /^\d{4}-\d{4}$/.test(data.academicYear)) {
+      const schedule = await db.doc(`teachers/${data.teacherId}/academicYears/${data.academicYear}`).get()
+      const stored = schedule.data()?.scheduleTimePoints
+      if (Array.isArray(stored) && stored.length >= 2 && stored.every((value) => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value))) timePoints = stored
+    }
     const [publications, planned, messages] = await Promise.all([
       group.ref.collection('studentPublications').get(),
       db.collection('documentos').where('programming.groupId', '==', groupId).get(),
@@ -493,7 +501,12 @@ async function studentDashboard(request) {
     const missingIds = publishedResultDocumentIds(data, results, publicationEntries).filter((id) => !plannedIds.has(id))
     const additional = await Promise.all(missingIds.map((id) => db.doc(`documentos/${id}`).get()))
     const dateDocuments = [...plannedEntries, ...additional.filter((entry) => entry.exists).map((entry) => ({ id: entry.id, ...entry.data() }))]
-    const visible = publishedStudentData(data, results, publicationEntries, dateDocuments)
+    const today = madridToday()
+    const futureExams = plannedEntries.filter((entry) => entry.assessment?.evaluable === true && !entry.programming?.hidden && entry.programming?.date >= today && !publicationEntries.some((publication) => publication.id === `date-${entry.id}` && publication.visible === false))
+    const exerciseIds = [...new Set(futureExams.filter((entry) => !Array.isArray(entry.assessment?.practiceConceptIds)).flatMap((entry) => upcomingExamReferences(entry).filter((ref) => !ref.snapshot).map((ref) => ref.exerciseId)).filter((id) => typeof id === 'string' && id && !id.includes('/')))]
+    const exerciseDocs = await Promise.all(exerciseIds.map((id) => db.doc(`ejercicios/${id}`).get()))
+    const exerciseMap = new Map(exerciseDocs.filter((entry) => entry.exists).map((entry) => [entry.id, entry.data()]))
+    const visible = publishedStudentData({ ...data, id: groupId }, results, publicationEntries, dateDocuments.map((entry) => ({ ...entry, studentExamConceptIds: upcomingExamConceptIds(entry, exerciseMap) })), today, timePoints)
     const unreadMessages = messages.docs.filter((entry) => entry.data().groupId === groupId && entry.data().reply && entry.data().replyAt > (entry.data().studentSeenAt || '')).length
     return { group: { id: group.id, name: data.name || '', subject: data.subject || '', subjectId: data.subjectId || '', academicYear: data.academicYear || '' }, ...visible, unreadMessages }
   }))).filter(Boolean)

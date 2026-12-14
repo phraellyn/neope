@@ -60,7 +60,7 @@ const publicationSaving = ref('')
 async function toggleDatePublication(documentData) {
   if (publicationSaving.value) return
   const key = `date-${documentData.id}`
-  const visible = !studentPublications.value[key]
+  const visible = studentPublications.value[key] === false
   publicationSaving.value = key
   try { await setStudentPublication(props.group.id, 'date', documentData.id, visible); studentPublications.value = { ...studentPublications.value, [key]: visible } }
   catch (error) { showAppErrorToast(error.message || 'No se ha podido actualizar la fecha publicada.') }
@@ -691,7 +691,16 @@ onBeforeUnmount(() => {
   rubricDialog.value = false
   linkDialog.value = false
 })
-defineExpose({ flush, openReadiness })
+function updateProgrammingDocument(documentId, patch, movedReference = null) {
+  documents.value = documents.value.map((entry) => entry.id === documentId ? { ...entry, ...patch } : entry)
+  referenceDocuments.value = referenceDocuments.value.map((entry) => entry.id === documentId ? { ...entry, ...patch } : entry)
+  if (movedReference) days.value = days.value.map((day) => {
+    if (day.id === movedReference.from) return { ...day, documentIds: (day.documentIds || []).filter((id) => id !== documentId) }
+    if (day.id === movedReference.to) return { ...day, documentIds: [...new Set([...(day.documentIds || []), documentId])] }
+    return day
+  })
+}
+defineExpose({ flush, openReadiness, updateProgrammingDocument })
 </script>
 
 <template>
@@ -798,7 +807,7 @@ defineExpose({ flush, openReadiness })
                 <span>{{ documentTitle(documentData) }}</span>
                 <small v-if="documentData.assessment?.evaluable && !documentData.programmingReference">Evaluable</small>
               </a>
-              <v-btn v-if="isEditing(day.id) && documentData.programming?.groupId === group.id && documentData.assessment?.evaluable" :icon="studentPublications[`date-${documentData.id}`] ? 'mdi-eye-outline' : 'mdi-eye-off-outline'" size="x-small" variant="text" :loading="publicationSaving === `date-${documentData.id}`" :aria-label="studentPublications[`date-${documentData.id}`] ? 'Ocultar fecha al alumno' : 'Publicar fecha para el alumno'" :title="studentPublications[`date-${documentData.id}`] ? 'Ocultar fecha al alumno' : 'Publicar fecha para el alumno'" @click="toggleDatePublication(documentData)" />
+              <v-btn v-if="isEditing(day.id) && documentData.programming?.groupId === group.id && documentData.assessment?.evaluable" :icon="studentPublications[`date-${documentData.id}`] !== false ? 'mdi-eye-outline' : 'mdi-eye-off-outline'" size="x-small" variant="text" :loading="publicationSaving === `date-${documentData.id}`" :aria-label="studentPublications[`date-${documentData.id}`] !== false ? 'Ocultar fecha al alumno' : 'Publicar fecha para el alumno'" :title="studentPublications[`date-${documentData.id}`] !== false ? 'Ocultar fecha al alumno' : 'Publicar fecha para el alumno'" @click="toggleDatePublication(documentData)" />
               <v-btn v-if="isEditing(day.id)" icon="mdi-close" size="x-small" rounded="circle" variant="text" color="error" aria-label="Retirar documento" @click="requestInstrumentRemoval(day, 'document', documentData)" />
             </div>
             <v-tooltip v-for="instrument in rubricsForDay(day)" :key="instrument.id" :text="rubricTooltip(instrument)" location="top">

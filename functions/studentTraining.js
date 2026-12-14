@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { conceptProgress, pdfStoragePath, selectTrainingCandidate, terminalConceptsForSelection, trainingReadiness, trainingSegments, trainingVersionPublished } from './studentTrainingLogic.js'
 import { examPdfCandidates, examResultItem, safeExamAssessment, safeExamExercise, safeExamFeedback } from './studentExam.js'
 import { documentAssessmentLabels } from './documentAssessmentLabels.js'
+import { assessmentDate, madridToday } from './studentPublication.js'
 import { resolveDocumentExerciseVersion, resolveExerciseVersionReference } from './exerciseVersionReference.js'
 import { completedInTrainingDateRange, validTrainingDateRange } from './trainingDateRange.js'
 import { trainingActivityElapsed, updateTrainingActivity } from './trainingActivity.js'
@@ -496,6 +497,8 @@ export function studentTrainingHandlers({ db, bucket, auth }) {
     const snapshot = await db.doc(`documentos/${documentId}`).get()
     if (!snapshot.exists) return { pdf: null, matrix: null }
     const document = snapshot.data() || {}
+    const date = assessmentDate(item, document)
+    if (date && date > madridToday()) throw new HttpsError('permission-denied', 'El examen todavía no está disponible.')
     const result = results[itemId]
     const manualScore = Number.isFinite(result?.manualTotal)
     let pdf = null

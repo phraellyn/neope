@@ -12,17 +12,8 @@ export function calendarExamEvents(documents, groups, modules, documentDate) {
     const group = byGroup.get(groupId)
     const date = documentDate(document)
     if (!group || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return []
-    const [year, month, day] = date.split('-').map(Number)
-    const dayIndex = (new Date(year, month - 1, day, 12).getDay() + 6) % 7
-    let slots = (group.horario || []).filter((slot) => Number(slot.dia) === dayIndex && !slot.tutorType && modules[Number(slot.tramo)])
-      .sort((a, b) => Number(a.tramo) - Number(b.tramo))
-    const subjectId = document.curriculum?.subjectId
-    const subjectSlots = subjectId ? slots.filter((slot) => slot.subjectId === subjectId) : []
-    if (subjectSlots.length) slots = subjectSlots
-    const session = String(document.programming?.sessionKey || '').match(/^d(\d+)-m(\d+)-/)
-    const chosen = slots.find((slot) => session && Number(session[1]) === dayIndex && Number(session[2]) === Number(slot.tramo)) || slots[0]
     const values = document.campos || {}
-    return [{ id: `exam:${document.id}`, type: 'exam', automatic: true, documentId: document.id, date, time: chosen ? modules[Number(chosen.tramo)].start : '', moduleIndex: chosen ? Number(chosen.tramo) : null, title: values.title || values.titulo || document.assessment?.shortName || 'Examen', group: group.nombre || group.name || '', location: chosen?.aula || group.aula || '' }]
+    return [{ id: `exam:${document.id}`, type: 'exam', automatic: true, documentId: document.id, groupId: group.id, date, ...examScheduleDetails(document, group, modules, date), title: values.title || values.titulo || document.assessment?.shortName || 'Examen', group: group.nombre || group.name || '' }]
   })
 }
 
@@ -51,3 +42,5 @@ export function calendarNotificationCount(events, now, isTeachingDay, endOfDay) 
   const through = calendarDateKey(dayAt(nextWeek ? 13 : 6))
   return events.filter((event) => event.date >= from && event.date <= through).length
 }
+import { examScheduleDetails } from '../../functions/examSchedule.js'
+

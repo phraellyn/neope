@@ -111,7 +111,19 @@ async function openHistoryPdf(item) {
 function toggleCriterion(id) { selectedCriteria.value = selectedCriteria.value.includes(id) ? selectedCriteria.value.filter((value) => value !== id) : [...selectedCriteria.value, id] }
 function toggleAssessment() { if (session.value?.status === 'review') assessmentOpen.value = !assessmentOpen.value }
 function closeAssessment() { assessmentOpen.value = false }
-defineExpose({ toggleAssessment, closeAssessment })
+function selectExamConcepts(ids) {
+  if (session.value) return 'active'
+  if (busy.value || !nodes.value.length) return 'loading'
+  const requested = [...new Set(Array.isArray(ids) ? ids : [])].filter((id) => nodes.value.some((node) => node.id === id))
+  const specific = requested.filter((id) => !requested.some((other) => other !== id && conceptAncestors(other, nodes.value).includes(id)))
+  const leaves = terminalConceptsForSelection(specific, nodes.value)
+  if (!leaves.length) return 'empty'
+  selected.value = leaves
+  exhausted.value = false
+  error.value = ''
+  return 'ok'
+}
+defineExpose({ toggleAssessment, closeAssessment, selectExamConcepts })
 watch([() => session.value?.status, assessmentOpen], ([status, open]) => emit('assessment-change', { available: status === 'review', open: status === 'review' && open }), { immediate: true })
 function finishBusy() {
   busy.value = false

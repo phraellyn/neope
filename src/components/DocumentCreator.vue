@@ -8,8 +8,9 @@ import gridExamSheet from '../../templates/hoja-examen-cuadriculada.tex?raw'
 import reverseGridExamSheet from '../../templates/hoja-examen-reverso-cuadriculado.tex?raw'
 import { deleteObject, getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage'
 import { auth, db, functions, storage } from '../services/firebase'
-import { mathSubjects } from '../data/mathCurriculum'
+import { mathSubjects, normalizeHierarchySelection } from '../data/mathCurriculum'
 import ExerciseCurriculumPicker from './ExerciseCurriculumPicker.vue'
+import MathConceptMap from './MathConceptMap.vue'
 import ExercisePdfPreview from './ExercisePdfPreview.vue'
 import ExerciseFullPdfPreview from './ExerciseFullPdfPreview.vue'
 import ExerciseVariantSelector from './ExerciseVariantSelector.vue'
@@ -24,7 +25,8 @@ import MasonryGrid from './MasonryGrid.vue'
 import { aggregateExerciseStructure, buildExerciseLatex, buildExercisePartLatex, exerciseStructureFromDocument, mergeExerciseStructure, normalizeCriteriaUnicode, parseExerciseLatex, pdfReferenceUrl } from '../utils/exerciseStructure'
 import { compactExerciseConceptLabel, exerciseSolutionOrigin, exerciseStatementText, exerciseVersionAuthors } from '../utils/exerciseCardMetadata'
 import { hasPublishedExerciseVersion, matchesExerciseStatusFilters } from '../utils/exerciseSearchFilters'
-import { trainingReadiness } from '../../functions/studentTrainingLogic'
+import { conceptAncestors as trainingConceptAncestors, terminalConceptsForSelection, toggleTerminalConceptSelection, trainingReadiness } from '../../functions/studentTrainingLogic'
+import { upcomingExamConceptIds } from '../../functions/studentUpcomingExam'
 import { exerciseReadinessSummary } from '../utils/exerciseReadinessSummary'
 import { normalizeAlignedLineBreaks, normalizeDisplayMathDelimiters } from '../utils/latexNormalization'
 import { appendShortAnswers, canonicalFieldKey, ensureShortAnswerTikzCompatibility, ensureTikzPaddingCompatibility, isInternalTemplate, migrateDocumentTemplate, readDocumentTemplate, renderTemplateWrapper, splitFinalDocumentCode, templateHeader, upgradeExerciseCollectionHeader, upgradeExerciseParagraphSpacing } from '../utils/documentTemplate'
@@ -125,7 +127,13 @@ const selectedTemplateKeys = ref([])
 const selectedPreviewTemplateKey = ref('')
 const lastDocumentPreviewKey = ref('')
 const fieldValues = reactive({})
-const documentAssessment = reactive({ evaluable: false, groupId: null, shortName: '', gradebookItemId: null, alignment: null })
+const documentAssessment = reactive({ evaluable: false, groupId: null, shortName: '', gradebookItemId: null, alignment: null, practiceConceptIds: null })
+const practiceMapDialog = ref(false)
+const practiceMapLoading = ref(false)
+const practiceMapSaving = ref(false)
+const practiceMapSelection = ref([])
+const practiceMapAutomatic = ref(true)
+const practiceMapError = ref('')
 const documentCurriculum = ref(emptyCurriculum())
 const curriculumPickerKey = ref(0)
 const exerciseQuery = ref('')
@@ -974,6 +982,83 @@ function mapDocumentBlocks(blocks = [], mapper) {
 }
 
 const selectedExercises = computed(() => flattenDocumentBlocks(exerciseQueue.value).filter((item) => item.type !== 'tool'))
+const practiceMapSubjectId = computed(() => documentCurriculum.value.subjectId || selectedGroupOption.value?.subjectId || '')
+const practiceMapSubjectNodes = computed(() => {
+  const ids = props.subjectSelections[practiceMapSubjectId.value]
+  return Array.isArray(ids) ? normalizeHierarchySelection(props.conceptNodes, ids) : props.conceptNodes.map((node) => node.id)
+})
+const practiceMapNodes = computed(() => {
+  const allowed = new Set(practiceMapSubjectNodes.value)
+  return props.conceptNodes.filter((node) => allowed.has(node.id))
+})
+
+function practiceTerminalConcepts(ids) {
+  const nodes = practiceMapNodes.value
+  const valid = new Set(nodes.map((node) => node.id))
+  const requested = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => valid.has(id)))]
+  const specific = requested.filter((id) => !requested.some((other) => other !== id && trainingConceptAncestors(other, nodes).includes(id)))
+  return terminalConceptsForSelection(specific, nodes)
+}
+
+async function exercisePracticeConcepts() {
+  const exercises = new Map(props.exercises.map((exercise) => [exercise.id, exercise]))
+  const missing = [...new Set(selectedExercises.value.filter((item) => !item.snapshot && !exercises.has(item.exerciseId)).map((item) => item.exerciseId))]
+  const loaded = await Promise.all(missing.map(async (id) => {
+    const snapshot = await getDoc(doc(db, 'ejercicios', id))
+    if (!snapshot.exists()) throw new Error('No se encuentra uno de los ejercicios seleccionados.')
+    return [id, { id, ...snapshot.data() }]
+  }))
+  loaded.forEach(([id, exercise]) => exercises.set(id, exercise))
+  for (const reference of selectedExercises.value) {
+    const source = reference.snapshot || exercises.get(reference.exerciseId)
+    if (!source || !resolveDocumentExerciseVersion(source, reference)) throw new Error('No se encuentra una de las versiones seleccionadas. No se puede regenerar el mapa completo.')
+  }
+  return practiceTerminalConcepts(upcomingExamConceptIds({ content: serializeDocumentContent(documentContent.value) }, exercises))
+}
+
+async function openPracticeMap() {
+  practiceMapDialog.value = true
+  practiceMapLoading.value = true
+  practiceMapError.value = ''
+  try {
+    practiceMapAutomatic.value = !Array.isArray(documentAssessment.practiceConceptIds)
+    practiceMapSelection.value = practiceMapAutomatic.value
+      ? await exercisePracticeConcepts()
+      : practiceTerminalConcepts(documentAssessment.practiceConceptIds)
+  } catch (error) { practiceMapError.value = error.message || 'No se han podido cargar los contenidos del documento.' }
+  finally { practiceMapLoading.value = false }
+}
+
+function togglePracticeMapConcept(id) {
+  practiceMapSelection.value = toggleTerminalConceptSelection(practiceMapSelection.value, id, practiceMapNodes.value)
+  practiceMapAutomatic.value = false
+}
+
+async function regeneratePracticeMap() {
+  practiceMapLoading.value = true
+  practiceMapError.value = ''
+  try { practiceMapSelection.value = await exercisePracticeConcepts(); practiceMapAutomatic.value = true }
+  catch (error) { practiceMapError.value = error.message || 'No se han podido recuperar los contenidos de los ejercicios.' }
+  finally { practiceMapLoading.value = false }
+}
+
+async function savePracticeMap() {
+  if (practiceMapSaving.value || practiceMapLoading.value || practiceMapError.value) return
+  const value = practiceMapAutomatic.value ? null : [...practiceMapSelection.value]
+  practiceMapSaving.value = true
+  try {
+    if (mode.value === 'viewer' && selectedDocumentId.value) {
+      await setDoc(doc(db, 'documentos', selectedDocumentId.value), { assessment: { practiceConceptIds: value } }, { merge: true })
+      if (viewedDocument.value) viewedDocument.value = { ...viewedDocument.value, assessment: { ...viewedDocument.value.assessment, practiceConceptIds: value } }
+      const saved = documents.value.find((entry) => entry.id === selectedDocumentId.value)
+      if (saved) saved.assessment = { ...saved.assessment, practiceConceptIds: value }
+    }
+    documentAssessment.practiceConceptIds = value
+    if (mode.value === 'viewer') markDocumentBaseline()
+    practiceMapDialog.value = false
+  } catch (error) { practiceMapError.value = error.message || 'No se han podido guardar los contenidos.' }
+  finally { practiceMapSaving.value = false }
+}
 const documentTools = computed(() => {
   if (!selectedTemplates.value.length) return []
   const definitions = selectedTemplates.value.map((template) => new Map((template.metadata.tools || []).map((tool) => [tool.id, tool])))
@@ -3178,12 +3263,14 @@ function resetDocumentAssessment() {
   documentAssessment.shortName = ''
   documentAssessment.gradebookItemId = null
   documentAssessment.alignment = null
+  documentAssessment.practiceConceptIds = null
 }
 
 function resetWorkflow() {
   clearTimeout(draftTimer)
   Object.keys(segmentedQueueBlocks).forEach((key) => delete segmentedQueueBlocks[key])
   assessmentEditorDialog.value = false
+  practiceMapDialog.value = false
   assessmentEditorSections.value = []
   assessmentEditorAlignment.value = null
   activeDraftId.value = null
@@ -3841,6 +3928,7 @@ function editDocument(documentData) {
   documentAssessment.shortName = String(storedAssessment.shortName || '').trim()
   documentAssessment.gradebookItemId = storedAssessment.gradebookItemId || null
   documentAssessment.alignment = storedAssessment.alignment ? JSON.parse(JSON.stringify(storedAssessment.alignment)) : null
+  documentAssessment.practiceConceptIds = Array.isArray(storedAssessment.practiceConceptIds) ? [...storedAssessment.practiceConceptIds] : null
   unifiedFields.value.filter((field) => field.type === 'date' || field.key === 'date').forEach((field) => {
     fieldValues[field.key] = dateInputValue(fieldValues[field.key])
   })
@@ -3960,12 +4048,14 @@ function documentAssessmentPoints() {
 function documentProgrammingContext() {
   const dateField = unifiedFields.value.find((field) => field.type === 'date' || field.key === 'date')
   const date = dateInputValue(fieldValues[dateField?.key] || creationContext.value?.date)
-  const groupId = selectedGroupOption.value?.id || creationContext.value?.groupId || null
+  const groupId = selectedGroupOption.value?.id || documentAssessment.groupId || creationContext.value?.groupId || null
   if (!groupId || !date) return null
   const context = creationContext.value || {}
   return {
     groupId,
     date,
+    ...(context.time ? { time: context.time } : {}),
+    ...(Object.hasOwn(context, 'location') ? { location: context.location } : {}),
     ...(context.programmingDayId ? { programmingDayId: context.programmingDayId } : {}),
     ...(context.sessionKey ? { sessionKey: context.sessionKey } : {}),
     ...(context.sessionType ? { sessionType: context.sessionType } : {}),
@@ -4197,6 +4287,7 @@ async function saveDocument() {
         shortName: documentAssessment.evaluable ? documentAssessment.shortName.trim() : '',
         gradebookItemId: assessmentItem?.id || null,
         maxPoints: assessmentItem?.documentAssessment?.maxPoints || 0,
+        practiceConceptIds: Array.isArray(documentAssessment.practiceConceptIds) ? [...documentAssessment.practiceConceptIds] : null,
         ...(documentAssessment.alignment ? { alignment: JSON.parse(JSON.stringify(documentAssessment.alignment)) } : {}),
       },
       bloques: exerciseQueue.value.map((item, order) => ({ ...item, order })),
@@ -4452,6 +4543,12 @@ defineExpose({
               <span>Matriz de evaluación</span>
             </button>
             <span class="document-preview-actions"><v-btn icon="mdi-pencil-outline" size="x-small" density="comfortable" variant="text" rounded="circle" aria-label="Editar matriz de evaluación" title="Editar matriz de evaluación" :loading="assessmentEditorLoading" @click.stop="openAssessmentEditor" /></span>
+          </div>
+          <div v-if="viewedDocument?.assessment?.evaluable" class="document-preview-selector-item">
+            <button type="button" class="document-preview-select" @click="openPracticeMap">
+              <v-icon icon="mdi-chart-donut-variant" size="18" />
+              <span>Mapa de contenidos</span>
+            </button>
           </div>
         </aside>
         <div class="document-preview-render">
@@ -5064,6 +5161,12 @@ defineExpose({
                 </button>
                 <span class="document-preview-actions"><v-btn icon="mdi-pencil-outline" size="x-small" density="comfortable" variant="text" rounded="circle" aria-label="Editar matriz de evaluación" title="Editar matriz de evaluación" :loading="assessmentEditorLoading" @click.stop="openAssessmentEditor" /></span>
               </div>
+              <div v-if="documentAssessment.evaluable" class="document-preview-selector-item">
+                <button type="button" class="document-preview-select" @click="openPracticeMap">
+                  <v-icon icon="mdi-chart-donut-variant" size="18" />
+                  <span>Mapa de contenidos</span>
+                </button>
+              </div>
             </aside>
             <div class="document-preview-render">
               <DocumentAssessmentEditor
@@ -5095,6 +5198,22 @@ defineExpose({
       </v-alert>
     </section>
   </div>
+  <v-dialog v-model="practiceMapDialog" max-width="1180" height="min(88dvh, 860px)" :persistent="practiceMapSaving">
+    <v-card class="document-curriculum-dialog document-practice-map-dialog">
+      <v-card-title>
+        <span>Contenidos de la prueba</span>
+        <v-spacer />
+        <v-btn prepend-icon="mdi-refresh" size="small" variant="text" :disabled="practiceMapLoading || practiceMapSaving" @click="regeneratePracticeMap">Regenerar desde los ejercicios</v-btn>
+        <v-btn icon="mdi-close" size="small" variant="text" aria-label="Cerrar mapa" :disabled="practiceMapSaving" @click="practiceMapDialog = false" />
+      </v-card-title>
+      <v-card-text>
+        <div v-if="practiceMapLoading" class="document-assessment-loading"><v-progress-circular indeterminate color="primary" /><span>Cargando contenidos…</span></div>
+        <div v-else-if="practiceMapError" class="pa-4"><v-alert type="error" variant="tonal">{{ practiceMapError }}</v-alert></div>
+        <MathConceptMap v-else class="document-curriculum-step" :nodes="conceptNodes" :active-subject-id="practiceMapSubjectId || null" :subject-node-ids="practiceMapSubjectNodes" selection-mode :selected-node-ids="practiceMapSelection" :show-hint="false" :show-curriculum="false" @select-concept="togglePracticeMapConcept" />
+      </v-card-text>
+      <v-card-actions><span class="document-practice-map-status">{{ practiceMapAutomatic ? 'Contenidos de los ejercicios' : 'Selección personalizada' }}</span><v-spacer /><v-btn variant="text" :disabled="practiceMapSaving" @click="practiceMapDialog = false">Cancelar</v-btn><v-btn color="primary" variant="tonal" :loading="practiceMapSaving" :disabled="practiceMapLoading || Boolean(practiceMapError)" @click="savePracticeMap">Guardar</v-btn></v-card-actions>
+    </v-card>
+  </v-dialog>
   <v-dialog v-model="codeEditorVisible" fullscreen :persistent="isCompiling || isSaving">
     <v-card class="final-code-dialog">
       <v-card-title class="final-code-toolbar">
@@ -5274,6 +5393,10 @@ defineExpose({
 .document-curriculum-dialog { height: 100%; min-height: 0; overflow: hidden; }
 .document-curriculum-dialog > .v-card-title { display: flex; align-items: center; padding: 8px 12px; border-bottom: 1px solid #d8e2ed; color: #315981; font-size: .85rem; }
 .document-curriculum-dialog > .v-card-text { min-height: 0; padding: 0 !important; overflow: hidden; }
+.document-practice-map-dialog { display: flex; flex-direction: column; }
+.document-practice-map-dialog > .v-card-text { flex: 1 1 0; }
+.document-practice-map-dialog > .v-card-title { gap: 6px; flex-wrap: wrap; }
+.document-practice-map-status { padding-left: 8px; color: #71839a; font-size: .75rem; }
 .document-latex-source-step { display: grid; width: 100%; height: 100%; min-height: 0; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); overflow: hidden; }
 .document-latex-source-editor { display: grid; min-width: 0; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; border-right: 1px solid #d6e0ec; }
 .document-source-files { display: flex; min-width: 0; align-items: center; gap: 8px; padding: 6px 8px; border-top: 1px solid #d7e1ed; background: #f6f9fc; }
