@@ -7,8 +7,11 @@ import { conceptAncestors, terminalConceptsForSelection, toggleTerminalConceptSe
 import MathConceptMap from './MathConceptMap.vue'
 import DocumentPdfPreview from './DocumentPdfPreview.vue'
 import StudentTrainingTimer from './StudentTrainingTimer.vue'
+import StudentBatiReaction from './StudentBatiReaction.vue'
 import MathText from './MathText.vue'
 import { unlockTrainingAudio } from '../utils/studentTrainingAudio'
+import { playBatiChime } from '../utils/studentBatiAudio'
+import { chooseBatiReaction } from '../utils/studentBatiReactions'
 import { calculateConceptProgress } from '../utils/conceptProgressLabel'
 
 const props = defineProps({ group: { type: Object, required: true }, active: { type: String, default: 'training' } })
@@ -18,6 +21,28 @@ const assessmentWidth = computed(() => Math.min(400, Math.floor(display.width.va
 const nodes = ref([])
 const selected = ref([])
 const progress = ref({})
+const batiReaction = ref(null)
+let batiTimer = null
+let batiAudio
+let batiSequence = 0
+const alternateBati = new Set()
+function closeBati() {
+  clearTimeout(batiTimer)
+  batiAudio?.abort()
+  batiReaction.value = null
+}
+function showBati(reaction) {
+  if (!reaction) return
+  closeBati()
+  const alternate = alternateBati.has(reaction.type)
+  batiReaction.value = { ...reaction, alternate, key: ++batiSequence }
+  if (alternate) alternateBati.delete(reaction.type)
+  else alternateBati.add(reaction.type)
+  batiAudio = new AbortController()
+  void playBatiChime(reaction.type, () => true, batiAudio.signal)
+  batiTimer = setTimeout(closeBati, 5500)
+}
+watch(() => props.active, (tab) => { if (tab !== 'training') closeBati() })
 const session = ref(null)
 const pdfUrl = ref('')
 const selectedCriteria = ref([])
@@ -206,13 +231,22 @@ async function retryPdf() {
 }
 async function action(name) {
   if (busy.value || !session.value) { if (name === 'alerted') pendingAlert = true; return }
+  const completedScore = name === 'complete' ? { ...assessmentScore.value } : null
+  const progressBefore = name === 'complete' ? progress.value : null
+  const historyBefore = name === 'complete' ? [...history.value] : null
+  if (name === 'complete') unlockTrainingAudio()
   busy.value = true; error.value = ''
   try {
     const result = await callable('updateStudentTraining', { sessionId: session.value.id, action: name, criteriaIds: selectedCriteria.value })
     session.value = result.session
     if (name === 'reset' || name === 'reveal' || name === 'abandon' || name === 'complete') pendingAlert = false
     if (name === 'reveal') { assessmentOpen.value = true; await loadPdf('solved') }
-    if (name === 'complete' || name === 'abandon') { assessmentOpen.value = false; clearPdf(); selectedCriteria.value = []; const data = await callable('loadStudentTraining', {}); progress.value = calculateConceptProgress(data.nodes, data.progress || {}); history.value = data.history || [] }
+    if (name === 'complete' || name === 'abandon') {
+      assessmentOpen.value = false; clearPdf(); selectedCriteria.value = []
+      const data = await callable('loadStudentTraining', {})
+      progress.value = calculateConceptProgress(data.nodes, data.progress || {}); history.value = data.history || []
+      if (name === 'complete') showBati(chooseBatiReaction({ score: completedScore, beforeProgress: progressBefore, afterProgress: progress.value, nodes: data.nodes, beforeHistory: historyBefore, afterHistory: history.value }))
+    }
   } catch (cause) {
     error.value = cause.message || 'No se ha podido actualizar el intento.'
     if (name === 'alerted') { pendingAlert = true; busy.value = false; return }
@@ -220,11 +254,12 @@ async function action(name) {
   finally { if (busy.value) finishBusy() }
 }
 watch(() => props.group.id, load, { immediate: true })
-onBeforeUnmount(() => { document.removeEventListener('visibilitychange', syncActivity); window.clearInterval(activityInterval); sendActivity(activityTarget, 'activity-stop'); activityTarget = null; requestNumber += 1; session.value = null; clearPdf(); closeHistoryPdf(); emit('assessment-change', { available: false, open: false }) })
+onBeforeUnmount(() => { closeBati(); document.removeEventListener('visibilitychange', syncActivity); window.clearInterval(activityInterval); sendActivity(activityTarget, 'activity-stop'); activityTarget = null; requestNumber += 1; session.value = null; clearPdf(); closeHistoryPdf(); emit('assessment-change', { available: false, open: false }) })
 </script>
 
 <template>
   <section class="student-training">
+    <StudentBatiReaction v-if="batiReaction && active === 'training'" :key="batiReaction.key" :reaction="batiReaction" @close="closeBati" />
     <v-alert v-if="error" type="error" variant="tonal" closable @click:close="error = ''">{{ error }}</v-alert>
     <v-progress-linear v-if="busy" indeterminate color="primary" />
     <v-dialog :model-value="Boolean(historyResetTarget)" max-width="420" @update:model-value="!$event && (historyResetTarget = null)">

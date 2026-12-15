@@ -21,7 +21,7 @@ const oldWarn = console.warn
 console.warn = () => {}
 let phase = 'none'
 const calls = []
-const segments = [{ id: 'p1', criteria: [{ id: 'c1', description: 'Resultado', points: 1 }] }]
+const segments = [{ id: 'p1', maximum: 1, criteria: [{ id: 'c1', description: 'Resultado', points: 1 }] }]
 globalThis.__trainingCall = async (name, data) => {
   calls.push({ name, data })
   if (name === 'loadStudentTraining') return { nodes: [{ id: 'a' }, { id: 'a1', parentId: 'a' }, { id: 'b' }], progress: {}, session: null, history: [{ id: 'old', obtained: 1, maximum: 2 }] }
@@ -35,7 +35,7 @@ globalThis.__trainingCall = async (name, data) => {
 }
 try {
   const { default: component } = await import(pathToFileURL(runtime))
-  const state = component.setup({ group: { id: 'group', subjectId: 'subject' } }, { expose() {}, emit() {} })
+  const state = component.setup({ group: { id: 'group', subjectId: 'subject' }, batiAnimations: true, batiSound: false }, { expose() {}, emit() {} })
   await new Promise((done) => setTimeout(done, 0))
   assert.equal(calls.filter((call) => call.name === 'getStudentTrainingPdf').length, 0, 'History does not load PDFs until opened')
   await state.openHistoryPdf({ id: 'old' })
@@ -62,6 +62,11 @@ try {
   assert.deepEqual(state.selectedCriteria.value, ['p1:c1'])
   await state.action('complete')
   assert.equal(state.session.value, null)
+  assert.equal(state.batiReaction.value?.type, 'perfect', 'La reacción aparece después de guardar la autoevaluación')
+  state.closeBati()
+  state.showBati({ type: 'perfect', title: '¡Puntuación completa!' })
+  assert.equal(state.batiReaction.value.alternate, true, 'La segunda puntuación perfecta alterna el personaje')
+  state.closeBati()
   assert.equal(calls.filter((call) => call.name === 'startStudentTraining').length, 1)
   state.clearPdf()
   console.log('Flujo del alumno: selección explícita, enunciado, solución y autoevaluación correctos.')
